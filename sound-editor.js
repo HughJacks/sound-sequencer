@@ -453,7 +453,7 @@ function soloed() { // the buttons, the rows and the header's solo line put righ
 }
 let preview = null; // { mode, kit, t0, length, bars, ticks, play }
 function restart() {
-  const loop = preview.mode === 'loop', on = { ...kit, tracks: kit.tracks.filter((x, i) => !silent('t' + i)), ticks: solo.size ? { host: { ...kit.ticks.host, gain: 0 }, phones: { ...kit.ticks.phones, gain: 0 } } : kit.ticks } // (soloing: the ticks too are quiet), k = loop ? { ...on, build: 0, drop: false, double: false, end: false } : on;
+  const loop = preview.mode === 'loop', on = { ...kit, tracks: kit.tracks.filter((x, i) => !silent('t' + i)), ticks: solo.size ? { host: { ...kit.ticks.host, gain: 0 }, phones: { ...kit.ticks.phones, gain: 0 } } : kit.ticks }, k = loop ? { ...on, build: 0, drop: false, double: false, end: false } : on; // (soloing: the ticks too are quiet)
   const { cues, length } = made(BPM, loop), bars = grid(cues, length, BPM, k);
   // the room: each phone a small speaker, about 24 dB under the big speakers; a thread's share of the phones together
   // (not in step: their powers add, √n); on their own layer, through a high-pass (no bass from a phone)
