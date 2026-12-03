@@ -33,6 +33,6 @@ export function share({ onDoc, onStatus }) {
     } catch (e) { alert('Could not load it: ' + e.message); }
     file.value = '';
   };
-  bar.querySelector('#reset').onclick = () => { if (confirm('Back to the default sound? (Export first to keep this one.)')) { localStorage.removeItem(STORE); onDoc({}); onStatus('the default sound', true); } };
+  bar.querySelector('#reset').onclick = () => { if (confirm('Back to the default sound? (Download sound.json first to keep this one.)')) { localStorage.removeItem(STORE); onDoc({}); onStatus('the default sound', true); } };
   return { save: put };
 }
