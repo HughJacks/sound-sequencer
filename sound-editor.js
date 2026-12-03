@@ -1,0 +1,373 @@
+// /sound#KEY: the sound every script plays (kit.js), edited live with the script editor's sync (share.js, as the
+// sheet `_sound`): any number of tracks per thread, each a sequence (hits, or notes on a piano roll) and a sound in
+// ChucK. Each sound is rendered here (WebChucK, offline) to samples whenever its code changes (a notes track: one per
+// note it uses) and sent to the server (/api/sample): screens only ever play the samples. Two ways to listen: a loop
+// (every track, round and round) and a demo (a made-up show: threads splitting and joining).
+import { kitOf, BARS, hashOf, sampleOf, samplesOf, nameOf, doubler, NEW, ROLL, ROLL_TOP, TICK_FILE } from './kit.js';
+import { NAMES, toPiece } from './sheet.js';
+import { compile } from './timeline.js';
+import { grid, events, BPM } from './reactive.js';
+import { audio, unlock, player } from './sound.js';
+import { share } from './share.js';
+
+const $ = id => document.getElementById(id);
+const key = location.hash.slice(1);
+let kit = kitOf();
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+// the track list sticks just under the header, however many lines the header wraps to
+new ResizeObserver(([e]) => document.body.style.setProperty('--head', e.target.offsetHeight + 'px')).observe(document.querySelector('header'));
+const status = (text, ok = true) => { $('status').textContent = text.replace('live · ', ''); $('status').title = text; $('status').className = ok ? '' : 'err'; };
+let first = true;
+// someone else's change: the page drawn again if tracks came or went or moved (shape), else just brought up to date
+const shape = () => kit.tracks.map(x => [x.thread, x.on, x.kind, x.bars].join()).join('|');
+const live = key ? share({ name: '_sound', key, onDoc: d => { const was = shape(); kit = kitOf(Array.isArray(d.tracks) ? d : {}); if (first || was !== shape()) { first = false; render(); } else refresh(); }, onStatus: status }) : null;
+if (!key) status('not saved: open with the host key (#…) to edit live', false);
+function changed(whole) { // every change: shared, then shown (whole: the page drawn again, for a track added or taken away)
+  kit = kitOf(kit); // sequences fitted to their bars, numbers kept in range
+  live?.save(JSON.parse(JSON.stringify(kit)));
+  whole ? render() : refresh();
+}
+
+// ---- the page: every track at a glance on the left (pick one); the one picked, on the right, to edit ----
+let sel = localStorage['sound.sel'] ?? 't0'; // t<i>: a track, or 'tick'
+const pick = () => (sel === 'tick' || kit.tracks[sel.slice(1)] ? sel : (sel = kit.tracks.length ? 't0' : 'tick'));
+const at = id => (id === 'tick' ? 'data-t' : `data-x="${id.slice(1)}"`);
+const NOTE = n => ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'][((n % 12) + 12) % 12] + (Math.floor(n / 12) - 1);
+const BLACK = n => [1, 3, 6, 8, 10].includes(((n % 12) + 12) % 12);
+const num = (a, f, v, step, title) => `<input class="num" type="number" step="${step}" ${a} data-f="${f}" value="${v}" title="${title}">`;
+const seg = (a, f, opts, v) => opts.map(([o, l]) => `<button class="seg ${o === v ? 'on' : ''}" ${a} data-set="${f}" data-v="${o}">${l}</button>`).join('');
+const tracks = k => kit.tracks.map((x, i) => [x, 't' + i]).filter(([x]) => x.thread === k);
+// where a track sounds in each step: velocity (hits) or 1 where a note starts (notes)
+const stepsOf = x => (x.kind === 'notes' ? Array.from({ length: x.bars * 16 }, (_, i) => +x.notes.some(n => n[0] === i)) : x.steps);
+// a track's steps as rows of 16 (a bar a row); the small one in the list, the big one to edit (hits)
+const bars = (x, big) => { const st = stepsOf(x); return Array.from({ length: x.bars }, (_, b) => `<div class="bar">${big ? `<span class="n">${b + 1}</span>` : ''}${st.slice(b * 16, b * 16 + 16).map((v, s) => `<i class="${v >= 0.75 ? 'on' : v > 0 ? 'soft' : ''}" data-i="${b * 16 + s}"></i>`).join('')}</div>`).join(''); };
+// a notes track's piano roll: a row per note (every note ChucK can be given, highest on top), a cell per 16th, the
+// bars side by side; it scrolls both ways (opened at the track's `low`), names and bar numbers kept in view
+const LOWEST = 24, ROW = 12; // C1; a row's height in px (sound.html)
+function roll(x) {
+  const held = new Map(); // "step,note" → 'on' | 'held'
+  for (const [s, p, l] of x.notes) for (let i = 0; i < l && s + i < x.bars * 16; i++) held.set(`${s + i},${p}`, i ? (held.get(`${s + i},${p}`) ?? 'held') : 'on');
+  const ps = Array.from({ length: ROLL_TOP - LOWEST + 1 }, (_, r) => ROLL_TOP - r), B = Array.from({ length: x.bars }, (_, b) => b);
+  return `<div class="bar head"><span class="n"></span>${B.map(b => `<span class="g">bar ${b + 1}</span>`).join('')}</div>`
+    + ps.map(p => `<div class="bar ${BLACK(p) ? 'blk' : ''} ${p % 12 === 0 ? 'c' : ''}"><span class="n">${NOTE(p)}</span>${B.map(b => `<span class="g">${Array.from({ length: 16 }, (_, s) => `<i class="${held.get(`${b * 16 + s},${p}`) ?? ''}" data-i="${b * 16 + s}" data-p="${p}"></i>`).join('')}</span>`).join('')}</div>`).join('');
+}
+const toLow = x => { const el = document.querySelector(`[data-grid].notes[data-x]`); if (el) el.scrollTop = (ROLL_TOP - (x.low + ROLL - 1)) * ROW; };
+
+function render() {
+  const f = document.activeElement, keep = f?.dataset?.f && { sel: [...f.attributes].filter(a => a.name.startsWith('data-')).map(a => `[${a.name}="${a.value}"]`).join(''), a: f.selectionStart, b: f.selectionEnd };
+  draw();
+  const g = keep && document.querySelector(keep.sel);
+  if (g) { g.focus(); try { g.setSelectionRange(keep.a, keep.b); } catch {} }
+}
+function draw() {
+  pick();
+  $('controls').innerHTML = `
+    <label title="every track reaches its swing this many bars after each split or join (0: at once)">swing in over ${num('data-k', 'build', kit.build, 1, 'bars (0: at once)')} bars</label>
+    <label title="the bar before a split is silent"><input type="checkbox" data-k data-f="drop" ${kit.drop ? 'checked' : ''}> silent before a split</label>
+    <label title="the bar before a join: ${esc(doubler(kit)?.name ?? "thread A's first hits on the host")} in 8ths"><input type="checkbox" data-k data-f="double" ${kit.double ? 'checked' : ''}> ${esc(doubler(kit)?.name ?? 'A')} 8ths before a join</label>
+    <label title="the script's last bar is silent"><input type="checkbox" data-k data-f="end" ${kit.end ? 'checked' : ''}> silent last bar</label>`;
+  $('list').innerHTML = `<div class="thread" style="--c: #777"><span class="who blank"></span><div><div class="row ${sel === 'tick' ? 'sel' : ''}" data-sel="tick"><span class="nm">tick</span><span class="note">beat one of each row</span><span class="state" data-t data-s></span></div></div></div>` + [0, 1, 2, 3].map(k => `<div class="thread t${k}">
+    <button class="who ${muted.has(k) ? 'off' : ''}" data-h="${k}" title="hear thread ${NAMES[k]} (click to mute)">${NAMES[k]}</button>
+    <div>${tracks(k).map(([x, id]) => `<div class="row ${id === sel ? 'sel' : ''} ${off.has(id) ? 'muted' : ''}" data-sel="${id}"><button class="mute ${off.has(id) ? 'off' : ''}" data-m="${id}" title="hear this track while listening (click to turn it off; only for you)">${off.has(id) ? '○' : '●'}</button><span class="nm">${esc(x.name)}<small>${x.on === 'phones' ? 'phones' : 'host'}</small></span><span class="mini" ${at(id)} data-mini></span><span class="state" ${at(id)} data-s></span></div>`).join('')}
+    <div class="add">add to ${NAMES[k]}: <button data-add="hits" data-th="${k}">+ hits</button> <button data-add="notes" data-th="${k}">+ notes</button></div></div></div>`).join('');
+  if (sel === 'tick') { // the tick has no sequence: it's where the script puts it
+    $('edit-one').innerHTML = `<div style="--c: #777"><h2>Tick <span class="state" data-t data-s></span></h2>
+      <div class="fields"><label>gain ${num('data-t', 'gain', kit.tick.gain, 0.05, 'loudness')}</label><button data-t data-a="hit">▶ hear it once</button></div>
+      <p class="note-big">It plays on beat one of the first bar of every row, wherever that row shows something: on the
+      phones when their screen has words or a picture, on the host when its screen does. Nothing to sequence: the
+      script's rows place it. While listening it flashes in the list as it plays.</p>
+      <h3>Sound <span class="hint">ChucK: g is how hard (0–1); play into out. tick.wav (the recorded wood block) can be read with SndBuf. Rendered to a sample when you stop typing.</span></h3>
+      <textarea class="code" data-t data-f="code" spellcheck="false">${esc(kit.tick.code)}</textarea></div>`;
+    return refresh();
+  }
+  const x = kit.tracks[sel.slice(1)], a = at(sel), notes = x.kind === 'notes';
+  $('edit-one').innerHTML = `<div class="t${x.thread}">
+    <h2><span class="dot"></span><input class="name" ${a} data-f="name" value="${esc(x.name)}" title="the track's name"> <span class="kind">${notes ? 'notes' : 'hits'}</span> <span class="state" ${a} data-s></span>
+      <button class="remove" ${a} data-a="remove" title="take this track away">remove</button></h2>
+    <div class="fields">
+      <span>thread ${seg(a, 'thread', [0, 1, 2, 3].map(k => [k, NAMES[k]]), x.thread)}</span>
+      <span title="the host's speakers, or the phones on this thread (while their row shows something)">plays on ${seg(a, 'on', [['host', 'host'], ['phones', 'phones']], x.on)}</span>
+      <span>bars ${seg(a, 'bars', BARS.map(n => [n, n]), x.bars)}</span>
+    </div>
+    <div class="fields">
+      <label>gain ${num(a, 'gain', x.gain, 0.01, 'loudness')}</label>
+      <label>swing ${num(a, 'swing', x.swing, 0.01, 'its off 16ths late by this share of a 16th (0: straight)')} of a 16th</label>
+      <button ${a} data-a="hit">▶ hear it once</button>
+    </div>
+    ${notes ? `<p class="hint scrollhint">↕ scroll for higher and lower notes (C1 to C8) · ↔ scroll along the ${x.bars} bar${x.bars > 1 ? 's' : ''}</p>` : ''}
+    <div class="seq ${notes ? 'notes' : ''}" ${a} data-grid></div>
+    <p class="hint">${notes ? 'Click an empty cell to put a note there (you hear it); drag right to hold it longer. Click a note to take it away. Any notes, any chords.' : 'Click a step: on → soft → off.'} The sequence starts again at every split and join.</p>
+    <h3>Sound <span class="hint">ChucK: ${notes ? 'fun void NAME(float g, float freq, UGen out): g how hard (0–1), freq the note in Hz; each note used is rendered once, and cut off at its length' : 'fun void NAME(float g, UGen out): g is how hard (0–1)'}; play into out. Effects go here. Rendered when you stop typing.</span></h3>
+    <textarea class="code" ${a} data-f="code" spellcheck="false">${esc(x.code)}</textarea></div>`;
+  refresh();
+  if (notes && (sel !== shownSel)) toLow(x); // opened where its notes are (not moved when someone else's change redraws it)
+  shownSel = sel;
+}
+let shownSel = null;
+// what follows from the kit, put in place (the field being typed in is left alone)
+function refresh() {
+  for (const el of document.querySelectorAll('[data-mini]')) { const x = target(el), html = x ? bars(x, false) : ''; if (el.html !== html) el.innerHTML = el.html = html; }
+  for (const el of document.querySelectorAll('[data-grid]')) { const x = target(el), html = !x ? '' : x.kind === 'notes' ? roll(x) : bars(x, true); if (el.html !== html) { el.innerHTML = el.html = html; now = null; } }
+  document.querySelectorAll('#list .row[data-sel^="t"] .nm').forEach(n => { const x = kit.tracks[n.parentNode.dataset.sel.slice(1)]; if (x && n.firstChild.textContent !== x.name) n.firstChild.textContent = x.name; });
+  for (const el of document.querySelectorAll('[data-set]')) el.classList.toggle('on', String(target(el)?.[el.dataset.set]) === el.dataset.v);
+  for (const el of document.querySelectorAll('[data-f]')) {
+    const x = target(el), f = el.dataset.f;
+    if (!x || el === document.activeElement) continue;
+    if (el.type === 'checkbox') el.checked = !!x[f];
+    else if (el.value !== String(x[f])) el.value = x[f];
+  }
+  for (const el of document.querySelectorAll('textarea[data-f=code]')) { if (el === document.activeElement && el.value !== target(el).code) keepCaret(el, target(el).code); fit(el); }
+  samples();
+  if (preview) restart();
+}
+const fit = el => { el.style.height = 'auto'; el.style.height = el.scrollHeight + 2 + 'px'; }; // the whole code, never a scrollbar
+const target = el => (el.dataset.t != null ? kit.tick : el.dataset.x != null ? kit.tracks[el.dataset.x] : el.dataset.k != null ? kit : null);
+// someone else's typing in the code you're in: put in, your caret moved along with it
+function keepCaret(el, v) {
+  const old = el.value, [a, b] = [el.selectionStart, el.selectionEnd];
+  let p = 0;
+  while (p < old.length && p < v.length && old[p] === v[p]) p++;
+  const move = i => (i > p ? Math.max(p, i + v.length - old.length) : i);
+  el.value = v;
+  el.setSelectionRange(move(a), move(b));
+}
+
+document.addEventListener('input', e => {
+  const el = e.target, x = target(el), f = el.dataset.f;
+  if (!x || !f) return;
+  if (el.type === 'checkbox') x[f] = el.checked;
+  else if (f === 'code') { x.code = el.value; fit(el); }
+  else if (f === 'name') { x.name = el.value; const n = document.querySelector(`.row[data-sel="${sel}"] .nm`); if (n) n.firstChild.textContent = el.value; }
+  else if (el.value !== '' && Number.isFinite(+el.value)) x[f] = +el.value;
+  else return;
+  changed();
+});
+document.addEventListener('click', e => {
+  const el = e.target.closest('[data-m], [data-sel], [data-h], [data-a], [data-set], [data-add], [data-grid]:not(.notes) i[data-i]'); // (a little sequence's steps: just its track's row, picked)
+  if (!el) return;
+  if (el.dataset.m) { // one track on or off while listening (yours only: the show plays them all)
+    const id = el.dataset.m; if (off.has(id)) off.delete(id); else off.add(id);
+    el.classList.toggle('off', off.has(id)); el.textContent = off.has(id) ? '○' : '●'; el.closest('.row').classList.toggle('muted', off.has(id));
+    if (preview) restart();
+    return;
+  }
+  if (el.dataset.sel) { localStorage['sound.sel'] = sel = el.dataset.sel; return render(); }
+  if (el.dataset.h != null) { const k = +el.dataset.h; if (muted.has(k)) muted.delete(k); else muted.add(k); el.classList.toggle('off', muted.has(k)); now = null; return; }
+  if (el.dataset.add) { // a new track: its function named for it, so its code is ready to change
+    const n = kit.tracks.filter(x => x.kind === el.dataset.add).length + 1, name = `${el.dataset.add === 'notes' ? 'synth' : 'perc'}${n}`;
+    kit.tracks.push({ ...NEW[el.dataset.add](name), thread: +el.dataset.th, on: el.dataset.add === 'notes' ? 'phones' : 'host' });
+    localStorage['sound.sel'] = sel = 't' + (kit.tracks.length - 1);
+    return changed(true);
+  }
+  const x = target(el);
+  if (el.dataset.a === 'hit') return hit(x);
+  if (el.dataset.a === 'remove') { if (!confirm(`Take “${x.name}” away? (Its sequence and code go with it.)`)) return; kit.tracks.splice(+el.dataset.x, 1); sel = 't0'; return changed(true); }
+  if (el.dataset.set) { x[el.dataset.set] = isNaN(+el.dataset.v) ? el.dataset.v : +el.dataset.v; if (el.dataset.set === 'thread') return changed(true); }
+  else { const tr = target(el.closest('[data-x]')), i = +el.dataset.i; tr.steps[i] = tr.steps[i] >= 0.75 ? 0.5 : tr.steps[i] > 0 ? 0 : 1; } // on, soft, off
+  changed(el.dataset.set === 'on');
+});
+// the piano roll: press on an empty cell for a note (heard), drag right to hold it; press on a note to take it away
+let drawing = null; // { ix (the track), s, p }: the note being drawn (found again: changed() makes the kit anew)
+document.addEventListener('pointerdown', e => {
+  const el = e.target.closest('.notes i[data-p]');
+  if (!el) return;
+  e.preventDefault();
+  const x = target(el.closest('[data-x]')), i = +el.dataset.i, p = +el.dataset.p;
+  const hitNote = x.notes.findIndex(([s, q, l]) => q === p && s <= i && i < s + l);
+  if (hitNote >= 0) { x.notes.splice(hitNote, 1); return changed(); }
+  x.notes.push([i, p, 1]);
+  drawing = { ix: +el.closest('[data-x]').dataset.x, s: i, p };
+  play(sampleOf(x.code, p), x.gain, 0.4);
+  changed();
+});
+document.addEventListener('pointermove', e => {
+  if (!drawing) return;
+  const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.notes i[data-p]');
+  const note = kit.tracks[drawing.ix]?.notes.find(n => n[0] === drawing.s && n[1] === drawing.p);
+  if (!el || !note || +el.dataset.i < note[0]) return;
+  const l = +el.dataset.i - note[0] + 1;
+  if (l !== note[2]) { note[2] = l; refreshGrid(); }
+});
+document.addEventListener('pointerup', () => { if (drawing) { drawing = null; changed(); } });
+const refreshGrid = () => { for (const el of document.querySelectorAll('[data-grid].notes')) { const html = roll(target(el)); if (el.html !== html) el.innerHTML = el.html = html; } };
+
+// While listening, what it's doing: the bar, the threads on, what the bar does (silent before a split, the hits in
+// 8ths before a join); every track's step now (in its little sequence, and the big one being edited); a track lights
+// up as it sounds, and dims while its thread is off.
+let now = null;
+function playhead(bars, t) {
+  const b = bars.findLast(b => b.t <= t), step = b ? Math.min(15, Math.floor(((t - b.t) / b.dur) * 16)) : null, here = b ? bars.indexOf(b) * 16 + step : null;
+  if (here === now) return;
+  now = here;
+  for (const c of document.querySelectorAll('i.now')) c.classList.remove('now');
+  for (const c of document.querySelectorAll('.bar.here')) c.classList.remove('here');
+  const dbl = doubler(preview.kit), tickRow = document.querySelector('.row[data-sel="tick"]');
+  if (b && step === 0 && preview.ticks.some(t => Math.abs(t - b.t) < 1e-3)) { tickRow.classList.remove('hit'); void tickRow.offsetWidth; tickRow.classList.add('hit'); } // a row starts here
+  document.querySelectorAll('#list .who[data-h]').forEach((w, k) => w.classList.toggle('idle', !!b && (!b.ids.includes(k) || b.drop)));
+  kit.tracks.forEach((x, n) => {
+    const id = 't' + n, row = document.querySelector(`.row[data-sel="${id}"]`), on = !!b && b.ids.includes(x.thread) && !b.drop;
+    row?.classList.toggle('idle', !!b && (!on || muted.has(x.thread) || off.has(id))); // off now, or muted: dimmed
+    if (!on) return;
+    const i = (b.n % x.bars) * 16 + step, v = b.double && x === dbl ? +(step % 2 === 0) : stepsOf(x)[i];
+    for (const c of document.querySelectorAll(`[${at(id)}] i[data-i="${i}"]`)) { c.classList.add('now'); c.parentNode.classList.add('here'); }
+    if (v > 0 && !muted.has(x.thread) && !off.has(id) && row) { row.classList.remove('hit'); void row.offsetWidth; row.classList.add('hit'); } // (restarted: the flash plays again)
+  });
+  $('now').innerHTML = !b ? '' : `bar ${bars.indexOf(b) + 1}/${bars.length} ${b.ids.map(k => `<span class="pill t${k} ${muted.has(k) ? 'off' : ''}">${NAMES[k]}</span>`).join('')} `
+    + (b.drop ? '<b>silent before a split</b>' : b.double ? `<b>${esc(dbl?.name)} 8ths before a join</b>` : preview.mode === 'demo' ? `swing ${Math.round(b.swing * 100)}% in` : '');
+}
+const stopped = () => { now = null; $('now').innerHTML = ''; for (const c of document.querySelectorAll('i.now')) c.classList.remove('now'); for (const c of document.querySelectorAll('.bar.here')) c.classList.remove('here'); for (const r of document.querySelectorAll('.row.idle, .who.idle')) r.classList.remove('idle'); };
+
+// ---- samples: each sound's code rendered by ChucK, kept by the server under its hash ----
+const got = new Map(); // a sample's file → { state: 'checking' | 'rendering' | 'ready' | 'error', buffer?, msg? }
+const wanted = () => [[kit.tick.code, null], ...kit.tracks.flatMap(x => (x.kind === 'notes' ? [...new Set(x.notes.map(n => n[1]))].map(p => [x.code, p]) : [[x.code, null]]))];
+let soon, busy = false;
+function samples() { clearTimeout(soon); soon = setTimeout(fetchAll, 700); show(); } // once typing pauses
+async function fetchAll() {
+  if (busy) return samples(); // one pass at a time: again once this one's done
+  busy = true;
+  for (const [code, midi] of wanted()) {
+    const src = sampleOf(code, midi);
+    if (got.has(src)) continue;
+    got.set(src, { state: 'checking' });
+    show();
+    try {
+      const r = await fetch(src, { cache: 'no-cache' });
+      if (r.ok) got.set(src, { state: 'ready', buffer: await audio().decodeAudioData(await r.arrayBuffer()) });
+      else {
+        got.set(src, { state: 'rendering' });
+        show();
+        const { wav, buffer, msg } = await renderSound(code, midi);
+        if (key) { const u = await fetch(`/api/sample?key=${encodeURIComponent(key)}&hash=${src.slice(10, -4)}`, { method: 'POST', body: wav }); if (!u.ok) throw new Error('not kept: ' + (await u.json()).error); }
+        got.set(src, { state: 'ready', buffer, msg });
+      }
+    } catch (e) { got.set(src, { state: 'error', msg: e.message ?? String(e) }); }
+    show();
+    if (preview) restart();
+  }
+  busy = false;
+}
+// a track's state: its samples' (a notes track: all of its notes')
+function stateOf(x) {
+  const ss = (x.kind === 'notes' ? samplesOf(x) : [sampleOf(x.code)]).map(s => got.get(s) ?? { state: 'checking' });
+  if (!ss.length) return { state: 'ready', text: 'no notes yet: click the roll to add some' };
+  const bad = ss.find(s => s.state === 'error'), wait = ss.find(s => s.state !== 'ready');
+  if (bad) return bad;
+  if (wait) return { state: wait.state, text: x.kind === 'notes' ? `${wait.state}… ${ss.filter(s => s.state === 'ready').length}/${ss.length} notes` : wait.state + '…' };
+  return { state: 'ready', text: x.kind === 'notes' ? `rendered · ${ss.length} note${ss.length > 1 ? 's' : ''}` : `rendered · ${ss[0].buffer.duration.toFixed(2)} s`, msg: ss.find(s => s.msg)?.msg };
+}
+// Loop and Demo show wait until every sound is rendered (nothing to hear yet otherwise); the buttons say why
+function lock() {
+  const all = wanted().map(([c, m]) => got.get(sampleOf(c, m))?.state ?? 'checking'), ready = all.filter(s => s === 'ready').length;
+  const bad = kit.tracks.filter(x => stateOf(x).state === 'error').map(x => `${x.name} (${NAMES[x.thread]})`).concat(stateOf(kit.tick).state === 'error' ? ['tick'] : []);
+  const why = bad.length ? `fix the ChucK of ${bad.join(', ')} to listen` : ready < all.length ? `rendering sounds… ${ready} of ${all.length}` : '';
+  for (const m of Object.keys(LISTEN)) {
+    const b = $(m);
+    b.disabled = !!why && preview?.mode !== m; // (one playing can always be stopped)
+    b.title = why || LISTEN[m].what;
+  }
+  $('waiting').textContent = why && !preview ? why : '';
+  $('waiting').className = bad.length ? 'err' : '';
+}
+function show() {
+  lock();
+  for (const el of document.querySelectorAll('[data-s]')) {
+    const x = target(el);
+    if (!x) continue;
+    const s = stateOf(x), short = el.closest('.row'); // in the list: just how it is; in the editor: all of it
+    el.className = 'state' + (s.state === 'error' ? ' bad' : '');
+    el.textContent = s.state === 'error' ? (short ? 'error' : s.msg) : s.state === 'ready' ? (short ? '✓' : s.text + (s.msg ? ' · ' + s.msg : '')) : short ? '…' : s.text;
+  }
+}
+
+// A sound's code played once, offline, into a sample: its function called with g = 1 (and a note's frequency) into
+// the output for 4 s, then cut where it starts and ends (silence trimmed). ChucK's own messages come back as the error.
+const SR = 44100, LONGEST = 4;
+async function renderSound(code, midi) {
+  const fn = nameOf(code);
+  if (!fn) throw new Error(`the code needs a function: fun void NAME(float g, ${midi == null ? '' : 'float freq, '}UGen out) { … }`);
+  const { Chuck } = await import('./vendor/webchuck/chuck.js');
+  const ctx = new OfflineAudioContext(2, SR * LONGEST, SR), said = [];
+  const ck = await Chuck.init([{ serverFilename: new URL(TICK_FILE, location.href).href, virtualFilename: 'tick.wav' }], ctx, 2, new URL('vendor/webchuck/', location.href).href); // tick.wav: for SndBuf
+  ck.chuckPrint = m => said.push(m);
+  ck.connect(ctx.destination);
+  ck.runCode(`${code}\nGain __out => dac;\nspork ~ ${fn}(1.0, ${midi == null ? '' : `Std.mtof(${midi}), `}__out);\n${LONGEST}::second => now;\n`).catch(e => said.push(String(e)));
+  const x = (await ctx.startRendering()).getChannelData(0);
+  let a = 0, b = x.length;
+  while (a < b && x[a] === 0) a++; // ChucK starts a few samples in: the sound starts on its hit
+  while (b > a && Math.abs(x[b - 1]) < 1e-4) b--;
+  if (b <= a) throw new Error(said.join(' ').trim() || 'silent: nothing reached out');
+  const y = x.slice(a, Math.min(x.length, b + SR * 0.005)), buffer = audio().createBuffer(1, y.length, SR);
+  buffer.copyToChannel(y, 0);
+  return { wav: wavOf(y), buffer, msg: said.find(m => /error/i.test(m)) };
+}
+// 16-bit mono WAV
+function wavOf(y) {
+  const v = new DataView(new ArrayBuffer(44 + y.length * 2)), str = (o, s) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)));
+  str(0, 'RIFF'); v.setUint32(4, 36 + y.length * 2, true); str(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+  v.setUint32(24, SR, true); v.setUint32(28, SR * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, 'data'); v.setUint32(40, y.length * 2, true);
+  y.forEach((s, i) => v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, s)) * 32767, true));
+  return v.buffer;
+}
+
+// ---- hearing it ----
+async function play(src, gain, len) { // one sample now (a new note: once it's rendered)
+  unlock();
+  for (let i = 0; i < 40 && got.get(src)?.state !== 'ready' && got.get(src)?.state !== 'error'; i++) { samples(); await new Promise(r => setTimeout(r, 100)); }
+  const b = got.get(src)?.buffer;
+  if (!b) return;
+  const c = audio(), n = Object.assign(c.createBufferSource(), { buffer: b }), g = c.createGain();
+  g.gain.value = gain;
+  if (len) { g.gain.setValueAtTime(gain, c.currentTime + len - 0.05); g.gain.linearRampToValueAtTime(0, c.currentTime + len); }
+  n.connect(g).connect(c.destination);
+  n.start();
+}
+const hit = x => (x.kind === 'notes' ? play(sampleOf(x.code, x.notes[0]?.[1] ?? 60), x.gain) : play(sampleOf(x.code), x.gain)); // a notes track: its first note
+// What you listen to over: a made-up script, 8 bars a row, words on every phone so the phones' tracks play.
+//   loop: all four threads on, nothing changing (no drops, no 8ths, swung fully), round and round
+//   demo: a show might go like this: A → AB → ABCD → AB → A, with its splits and joins
+const LISTEN = {
+  loop: { label: 'Loop', what: 'every track on every thread, round and round (16 bars). How the sequences sound together; no splits or joins.' },
+  demo: { label: 'Demo show', what: 'a made-up script (A → AB → ABCD → AB → A, 8 bars each) to give an idea of a show. A real script’s rows decide when each thread plays.' },
+};
+function made(bpm, loop) {
+  const dur = (8 * 240) / bpm, cell = () => ({ big: null, small: { kind: 'text', text: Array(32).fill('la').join(' ') } });
+  const threads = loop ? [{}, { parent: 0, spans: [[0, null]] }, { parent: 0, spans: [[0, null]] }, { parent: 1, spans: [[0, null]] }]
+    : [{}, { parent: 0, spans: [[1, 4]] }, { parent: 0, spans: [[2, 3]] }, { parent: 1, spans: [[2, 3]] }];
+  return compile(toPiece({ bpm, threads, rows: Array.from({ length: loop ? 2 : 5 }, () => ({ dur, cells: [cell(), cell(), cell(), cell()] })) }).beats);
+}
+const muted = new Set(), off = new Set(); // threads, tracks (t<i>) turned off while listening
+let preview = null; // { mode, kit, t0, length, bars, ticks, play }
+function restart() {
+  const loop = preview.mode === 'loop', on = { ...kit, tracks: kit.tracks.filter((x, i) => !off.has('t' + i)) }, k = loop ? { ...on, build: 0, drop: false, double: false, end: false } : on;
+  const { cues, length } = made(BPM, loop), bars = grid(cues, length, BPM, k);
+  const evs = [...events(cues, 'big', length, 0, bars, k), ...events(cues, 'small', length, 0, bars, k)].sort((a, b) => a.t - b.t);
+  preview.play?.(null, {}); // what the last one was sounding stops
+  Object.assign(preview, { kit: k, length, bars, ticks: evs.filter(e => e.src === sampleOf(kit.tick.code)).map(e => e.t), play: player(evs) });
+}
+function listen(mode) {
+  unlock();
+  const was = preview?.mode;
+  if (preview) { preview.play(null, {}); preview = null; stopped(); }
+  for (const m of Object.keys(LISTEN)) $(m).textContent = '▶ ' + LISTEN[m].label;
+  $('listening').hidden = true;
+  lock();
+  if (was === mode) return; // the same button again: stop
+  preview = { mode, t0: audio().currentTime + 0.1 };
+  restart();
+  $(mode).textContent = '■ stop';
+  $('listening').hidden = false;
+  lock();
+  $('listening').innerHTML = `<b>Listening: ${LISTEN[mode].label.toLowerCase()}</b> · ${esc(LISTEN[mode].what)}`;
+  (function frame() {
+    if (!preview || preview.mode !== mode) return;
+    requestAnimationFrame(frame);
+    const t = (audio().currentTime - preview.t0) % preview.length, buffers = {};
+    for (const [src, s] of got) if (s.buffer) buffers[src] = s.buffer;
+    preview.play(t, buffers, e => !muted.has(e.bus ?? e.ids?.[e.lane] ?? -1));
+    playhead(preview.bars, t);
+  })();
+}
+$('loop').onclick = () => listen('loop');
+$('demo').onclick = () => listen('demo');
+render(); // (again once the live sound arrives)

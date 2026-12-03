@@ -1,0 +1,87 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>sound</title>
+<style>
+  body { margin: 0; font: 13px/1.4 system-ui, sans-serif; color: #222; background: #fff; }
+  header { padding: 8px 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; border-bottom: 1px solid #e4e4e4; }
+  #controls { display: contents; } /* the script-wide switches, in the header's row */
+  header { position: sticky; top: 0; z-index: 2; background: #f6f6f6; }
+  #waiting { color: #a07000; } #waiting.err { color: #c00; } #waiting:empty { display: none; } header button:disabled { opacity: .45; cursor: wait; }
+  #status { color: #777; } #status.err { color: #c00; }
+  #controls label { color: #444; } #controls .num { margin: 0 3px; }
+  main { display: flex; align-items: flex-start; }
+  #list { width: 330px; flex: none; padding: 10px 0; border-right: 1px solid #e4e4e4; position: sticky; top: var(--head, 41px); }
+  .thread { display: flex; gap: 8px; padding: 6px 12px; }
+  .who { width: 26px; height: 26px; border-radius: 50%; border: 0; background: var(--c); color: #fff; font-weight: 600; cursor: pointer; flex: none; }
+  .who.blank { background: none; cursor: default; }
+  .row .note { color: #999; font-size: 11px; }
+  .row[data-sel=tick] .nm { grid-column: 2; }
+  .mute { border: 0; background: none; padding: 0; color: var(--c); font-size: 13px; cursor: pointer; } .mute.off { color: #bbb; } .row.muted .nm, .row.muted .mini { opacity: .35; }
+  .note-big { max-width: 640px; color: #444; }
+  .who.off { background: #ddd; color: #999; } .who.idle { opacity: .25; }
+  .thread > div { flex: 1; }
+  .row { display: grid; grid-template-columns: 16px 56px auto 1fr; gap: 8px; align-items: center; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+  .row:hover { background: #f4f4f4; } .row.sel { background: #eee; box-shadow: inset 3px 0 var(--c); }
+  .row .state { font-size: 11px; text-align: right; }
+  .mini .bar { display: flex; gap: 1px; margin-bottom: 1px; } .mini i { width: 6px; height: 5px; background: #e6e6e6; }
+  .mini i:nth-child(4n + 1) { background: #d6d6d6; } .mini i.on { background: var(--c); } .mini i.soft { background: var(--c); opacity: .45; }
+  #edit-one { flex: 1; padding: 6px 24px 40px; min-width: 0; }
+  h2 { font-size: 16px; margin: 10px 0 12px; display: flex; align-items: center; gap: 8px; }
+  h2 .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--c); }
+  h2 .state { font-size: 12px; font-weight: normal; }
+  h3 { font-size: 13px; margin: 22px 0 6px; }
+  .fields { display: flex; gap: 18px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+  .seg { border: 1px solid #ccc; background: #fff; padding: 2px 8px; margin-left: -1px; } .seg:first-of-type { margin-left: 6px; } .seg.on { background: #222; color: #fff; border-color: #222; }
+  .num { width: 56px; }
+  .seq .bar { display: flex; gap: 3px; margin-bottom: 4px; align-items: center; }
+  .seq i { width: 22px; height: 22px; background: #eee; border-radius: 3px; cursor: pointer; }
+  .seq i:nth-of-type(4n + 1) { background: #ddd; } .seq i.on { background: var(--c); } .seq i.soft { background: var(--c); opacity: .45; }
+  .seq .n { width: 34px; font-size: 11px; color: #999; flex: none; }
+  .seq.mel { display: flex; flex-wrap: wrap; gap: 6px 22px; } .seq.mel .mbar > .n { margin: 0 0 4px 34px; width: auto; }
+  .hint { color: #777; font-weight: normal; font-size: 12px; margin: 8px 0 0; }
+  .state { color: #888; } .state.bad { color: #c00; white-space: pre-wrap; }
+  textarea.code { display: block; box-sizing: border-box; width: 100%; font: 12.5px/1.5 ui-monospace, Menlo, monospace; tab-size: 2; border: 1px solid #ccc; border-radius: 4px; padding: 8px 10px; overflow: hidden; resize: none; }
+  #now { font-variant-numeric: tabular-nums; } #now:empty { display: none; }
+  .pill { display: inline-block; min-width: 16px; text-align: center; border-radius: 8px; background: var(--c); color: #fff; font-size: 11px; font-weight: 600; margin-right: 2px; padding: 0 3px; } .pill.off { background: #ccc; }
+  .row.idle { opacity: .25; transition: opacity .15s; } .row { transition: opacity .15s; }
+  .row.hit .nm { animation: hit .25s ease-out; } @keyframes hit { from { color: var(--c); text-shadow: 0 0 1px var(--c); } }
+  .seq i.now { outline: 2px solid #222; }
+  /* the step playing now, in every little sequence: a dark cell (its colour kept if it sounds), its bar marked */
+  .mini i.now { background: #222; } .mini i.now.on, .mini i.now.soft { opacity: 1; box-shadow: 0 0 0 1px #222; }
+  .mini .bar.here { box-shadow: -3px 0 0 -1px #222; } .seq .bar.here .n { color: #222; font-weight: 600; }
+  #listening { position: sticky; top: var(--head, 41px); z-index: 2; background: #fffbe0; border-bottom: 1px solid #eedc82; padding: 6px 16px; color: #555; }
+  #listening:not([hidden]) ~ main #list { top: calc(var(--head, 41px) + 31px); }
+  .row .nm small { display: block; color: #999; font-size: 10px; }
+  .add { padding: 4px 6px 2px; color: #999; font-size: 11px; } .add button { font-size: 11px; }
+  h2 input.name { font: inherit; border: 1px solid transparent; padding: 1px 4px; width: 12em; } h2 input.name:hover, h2 input.name:focus { border-color: #ccc; }
+  h2 .kind { font-size: 11px; font-weight: normal; color: #888; border: 1px solid #ddd; border-radius: 8px; padding: 0 6px; }
+  h2 .remove { margin-left: auto; font-size: 12px; font-weight: normal; }
+  /* the piano roll: fixed-size cells, scrolled both ways inside a box (scrollbars always shown), names and bars stuck */
+  .seq.notes { max-height: calc(26 * 12px + 22px); max-width: 100%; overflow: scroll; border: 1px solid #ccc; border-radius: 4px; user-select: none; position: relative; overscroll-behavior: contain; }
+  .seq.notes::-webkit-scrollbar { width: 12px; height: 12px; background: #f0f0f0; } .seq.notes::-webkit-scrollbar-thumb { background: #b5b5b5; border-radius: 6px; border: 2px solid #f0f0f0; }
+  .notes .bar { display: flex; gap: 0; margin: 0; height: 12px; width: max-content; } .notes .bar.c { box-shadow: inset 0 -1px #c8c8c8; }
+  .notes .g { display: flex; gap: 1px; padding-right: 8px; } .notes .bar.head .g { width: calc(16 * 14px - 1px); font-size: 10px; color: #888; }
+  .notes .bar.head { position: sticky; top: 0; z-index: 2; background: #fff; height: 16px; align-items: center; }
+  .notes .n { position: sticky; left: 0; z-index: 1; background: #fff; width: 34px; flex: none; font-size: 9px; line-height: 12px; color: #999; } .notes .bar.c .n { color: #333; }
+  .notes .bar.head .n { z-index: 3; }
+  .notes i { width: 13px; height: 11px; border-radius: 1px; background: #f2f2f2; touch-action: none; cursor: pointer; } .notes .bar.blk i { background: #e6e6e6; }
+  .notes .g i:nth-child(4n + 1) { box-shadow: inset 1px 0 #c4c4c4; }
+  .notes i.on { background: var(--c) !important; } .notes i.held { background: var(--c) !important; opacity: .55; }
+  .scrollhint { margin: 0 0 4px; color: #555; }
+  .warn { color: #b60; }
+  .notes i.now { outline: none; box-shadow: inset 0 0 0 9px rgba(0,0,0,.12); } .notes i.on.now, .notes i.held.now { opacity: 1; box-shadow: 0 0 0 1px #222; }
+  .t0 { --c: #ff5353; } .t1 { --c: #2bb673; } .t2 { --c: #3aa9e0; } .t3 { --c: #ff5c9a; }
+</style></head>
+<body>
+<header>
+  <b title="one sound for every script">Sound · every script</b>
+  <button id="loop" title="every track on every thread, round and round">▶ Loop</button>
+  <button id="demo" title="a made-up show: threads splitting and joining">▶ Demo show</button>
+  <span id="waiting"></span>
+  <span id="controls"></span>
+  <span id="now" title="what the preview is playing now"></span>
+  <span id="status"></span>
+</header>
+<div id="listening" hidden></div>
+<main><div id="list"></div><div id="edit-one"></div></main>
+<script type="module" src="sound-editor.js"></script>
+</body></html>
