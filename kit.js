@@ -80,6 +80,7 @@ const at = (bars, hits) => { const s = Array(bars * 16).fill(0); for (const [i, 
 const every = (bars, f) => Array.from({ length: bars * 16 }, (_, i) => f(i % 16, Math.floor(i / 16)));
 
 export const KIT = {
+  bpm: 144, // the tempo /sound listens at (scripts keep their own: sheet.js bpm)
   build: 16, drop: true, double: true, end: true,
   ticks: { host: { gain: 0.5, code: TICK }, phones: { gain: 0.5, code: TICK } },
   mix: { host: 0, phones: 0 },
@@ -204,6 +205,7 @@ export function kitOf(sound = {}) {
     return m ? { ...d, gain: m.gain ?? d.gain, notes: fromTones(steps(m.steps, BARS.includes(+m.bars) ? +m.bars : 2), BARS.includes(+m.bars) ? +m.bars : 2, num(m.note, 69, 24, 108), num(m.len, 3, 0.05, 8)) } : d;
   });
   return {
+    bpm: num(sound.bpm, KIT.bpm, 40, 300),
     build: num(sound.build, KIT.build, 0, 64),
     ticks: Object.fromEntries(['host', 'phones'].map(k => { const t = sound.ticks?.[k] ?? sound.tick; return [k, { gain: num(t?.gain, 0.5, 0, 2), code: typeof t?.code === 'string' ? t.code : TICK }]; })), // (an older sound's one tick: both)
     mix: { host: num(sound.mix?.host, 0, -60, 12), phones: num(sound.mix?.phones, 0, -60, 12) },

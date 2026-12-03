@@ -111,6 +111,7 @@ function render() {
 function draw() {
   pick();
   $('controls').innerHTML = `
+    <label title="the tempo you listen at here (saved with the sound)">${num('data-k', 'bpm', kit.bpm, 1, 'beats a minute')} bpm</label>
     <label title="every track reaches its swing this many bars after each split or join (0: at once)">swing in over ${num('data-k', 'build', kit.build, 1, 'bars (0: at once)')} bars</label>
     <label title="the bar before a split is silent"><input type="checkbox" data-k data-f="drop" ${kit.drop ? 'checked' : ''}> silent before a split</label>
     <label title="the bar before a join: ${esc(doubler(kit)?.name ?? "thread A's first hits on the host")} in 8ths"><input type="checkbox" data-k data-f="double" ${kit.double ? 'checked' : ''}> ${esc(doubler(kit)?.name ?? 'A')} 8ths before a join</label>
@@ -456,7 +457,7 @@ function soloed() { // the buttons, the rows and the header's solo line put righ
 let preview = null; // { mode, kit, t0, length, bars, ticks, play }
 function restart() {
   const loop = preview.mode === 'loop', on = { ...kit, tracks: kit.tracks.filter((x, i) => !silent('t' + i)), ticks: solo.size ? { host: { ...kit.ticks.host, gain: 0 }, phones: { ...kit.ticks.phones, gain: 0 } } : kit.ticks }, k = loop ? { ...on, build: 0, drop: false, double: false, end: false } : on; // (soloing: the ticks too are quiet)
-  const { cues, length } = made(BPM, loop), bars = grid(cues, length, BPM, k);
+  const { cues, length } = made(kit.bpm, loop), bars = grid(cues, length, kit.bpm, k);
   // the room: each phone a small speaker, about 24 dB under the big speakers; a thread's share of the phones together
   // (not in step: their powers add, √n); on their own layer, through a high-pass (no bass from a phone)
   const phone = e => ({ ...e, gain: e.gain * Math.sqrt(Math.max(1, phonesN / e.ids.length)) * 10 ** (-24 / 20), bus: 'phones' });
