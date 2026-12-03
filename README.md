@@ -6,4 +6,7 @@ in the browser: the sound is saved in this browser; Export / Import move it as a
 reads: `public/sheets/shared/sound.json`).
 
 Everything but `share.js` is copied from the app by `./sync.sh`; `share.js` stands in for its server.
+The hosted page updates itself: `./install.sh` adds a launchd agent that runs `publish.sh` (sync, commit, push) whenever
+/sound's files change in the app (`./install.sh --uninstall` removes it).
+
 Run locally: `python3 -m http.server` here, then open http://localhost:8000.

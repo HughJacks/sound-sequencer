@@ -18,7 +18,7 @@ export const audio = () => {
   return ctx;
 };
 // a thread's layer (the host's drums), which thread A's hits duck
-const bus = k => (buses[k] ??= (() => { const g = audio().createGain(); g.connect(out); return g; })());
+export const bus = k => (buses[k] ??= (() => { const g = audio().createGain(); g.connect(out); return g; })());
 export const unlock = () => audio().resume().catch(() => {}); // call inside a tap or click
 export const output = () => (audio(), out); // where the host's ChucK plays into
 export const hear = on => { audio(); out.gain.value = on ? 1 : 0; };

@@ -20,7 +20,7 @@ export const bpmFor = (wpm, base = BPM) => base * Math.max(0.98, Math.min(1.02, 
 export const sidechain = wpm => (wpm == null ? 0.3 : Math.max(0.05, Math.min(0.9, (wpm - 100) / 550)));
 
 // The files a screen loads through Web Audio: the tick and the samples of its tracks (phones' or the host's).
-export const soundsFor = (channel, kit = kitOf()) => [...new Set([sampleOf(kit.tick.code), ...kit.tracks.filter(x => x.on === side(channel)).flatMap(samplesOf)])];
+export const soundsFor = (channel, kit = kitOf()) => [...new Set([sampleOf(kit.ticks[side(channel)].code), ...kit.tracks.filter(x => x.on === side(channel)).flatMap(samplesOf)])];
 const side = channel => (channel === 'small' ? 'phones' : 'host');
 
 // A cue's RSVP words (a unique-for-everyone row: the first item's, as the grid; every item fills the same time).
@@ -96,7 +96,7 @@ const playsIn = (x, b) => {
 export function events(cues, channel, length, seed = 0, bars = grid(cues, length), kit = kitOf()) {
   const out = [], mark = c => ({ lane: c.lane, lanes: c.lanes, ids: c.ids, owner: c.owner });
   if (channel === 'big') {
-    for (const t of new Set(cues.filter(c => c.big).map(c => c.t))) out.push({ t, src: sampleOf(kit.tick.code), gain: kit.tick.gain }); // the host's ticks: rows it shows something in
+    for (const t of new Set(cues.filter(c => c.big).map(c => c.t))) out.push({ t, src: sampleOf(kit.ticks.host.code), gain: kit.ticks.host.gain }); // the host's ticks: rows it shows something in
     const first = doubler(kit); // what doubles before a join
     for (const b of bars) {
       if (b.drop) continue;
@@ -107,11 +107,11 @@ export function events(cues, channel, length, seed = 0, bars = grid(cues, length
         for (const e of plays) { const t = stepAt(b, e.s, x.swing); out.push({ t, src: e.src, gain: e.gain, ...(e.len ? { len: Math.min(e.len, fork - t) } : {}), bus: x.thread, ...(x.thread === 0 ? { duck } : {}) }); }
       }
     }
-    return out.sort((a, b) => a.t - b.t);
+    return mixed(out, kit.mix.host).sort((a, b) => a.t - b.t);
   }
   for (const c of cues) {
     if (!c.small) continue;
-    out.push({ t: c.t, src: sampleOf(kit.tick.code), gain: kit.tick.gain, ...mark(c) }); // the tick: this row shows something here (on a downbeat)
+    out.push({ t: c.t, src: sampleOf(kit.ticks.phones.code), gain: kit.ticks.phones.gain, ...mark(c) }); // the tick: this row shows something here (on a downbeat)
     const words = wordsOf(c.small), mine = kit.tracks.filter(x => x.on === 'phones' && x.thread === c.ids[c.lane]);
     // while the row reads (from its first word to its last), or shows its picture or video
     const from = words?.length ? c.t + words[0].t : c.t, to = words?.length ? c.t + words.at(-1).t + words.at(-1).dur : c.end;
@@ -125,5 +125,6 @@ export function events(cues, channel, length, seed = 0, bars = grid(cues, length
       }
     }
   }
-  return out.sort((a, b) => a.t - b.t);
+  return mixed(out, kit.mix.phones).sort((a, b) => a.t - b.t);
 }
+const mixed = (out, db) => (db ? out.map(e => ({ ...e, gain: e.gain * 10 ** (db / 20) })) : out); // the side's level

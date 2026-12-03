@@ -7,7 +7,7 @@ import { kitOf, BARS, hashOf, sampleOf, samplesOf, nameOf, doubler, NEW, ROLL, R
 import { NAMES, toPiece } from './sheet.js';
 import { compile } from './timeline.js';
 import { grid, events, BPM } from './reactive.js';
-import { audio, unlock, player } from './sound.js';
+import { audio, unlock, player, bus, output } from './sound.js';
 import { share } from './share.js';
 
 const $ = id => document.getElementById(id);
@@ -30,9 +30,11 @@ function changed(whole) { // every change: shared, then shown (whole: the page d
 }
 
 // ---- the page: every track at a glance on the left (pick one); the one picked, on the right, to edit ----
-let sel = localStorage['sound.sel'] ?? 't0'; // t<i>: a track, or 'tick'
-const pick = () => (sel === 'tick' || kit.tracks[sel.slice(1)] ? sel : (sel = kit.tracks.length ? 't0' : 'tick'));
-const at = id => (id === 'tick' ? 'data-t' : `data-x="${id.slice(1)}"`);
+let sel = localStorage['sound.sel'] ?? 't0'; // t<i>: a track; tick-host, tick-phones; mix
+const SIDE = { host: 'big speakers', phones: 'phones' };
+const pick = () => (['mix', 'tick-host', 'tick-phones'].includes(sel) || kit.tracks[sel.slice(1)] ? sel : (sel = 'mix'));
+const at = id => (id.startsWith('tick-') ? `data-t="${id.slice(5)}"` : `data-x="${id.slice(1)}"`);
+const dB = g => (g > 0 ? Math.max(-60, Math.round(20 * Math.log10(g) * 2) / 2) : -60); // a gain in dB (−60: silent)
 const NOTE = n => ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'][((n % 12) + 12) % 12] + (Math.floor(n / 12) - 1);
 const BLACK = n => [1, 3, 6, 8, 10].includes(((n % 12) + 12) % 12);
 const num = (a, f, v, step, title) => `<input class="num" type="number" step="${step}" ${a} data-f="${f}" value="${v}" title="${title}">`;
@@ -67,18 +69,21 @@ function draw() {
     <label title="the bar before a split is silent"><input type="checkbox" data-k data-f="drop" ${kit.drop ? 'checked' : ''}> silent before a split</label>
     <label title="the bar before a join: ${esc(doubler(kit)?.name ?? "thread A's first hits on the host")} in 8ths"><input type="checkbox" data-k data-f="double" ${kit.double ? 'checked' : ''}> ${esc(doubler(kit)?.name ?? 'A')} 8ths before a join</label>
     <label title="the script's last bar is silent"><input type="checkbox" data-k data-f="end" ${kit.end ? 'checked' : ''}> silent last bar</label>`;
-  $('list').innerHTML = `<div class="thread" style="--c: #777"><span class="who blank"></span><div><div class="row ${sel === 'tick' ? 'sel' : ''}" data-sel="tick"><span class="nm">tick</span><span class="note">beat one of each row</span><span class="state" data-t data-s></span></div></div></div>` + [0, 1, 2, 3].map(k => `<div class="thread t${k}">
+  $('list').innerHTML = `<div class="thread" style="--c: #777"><span class="who blank"></span><div>
+    <div class="row ${sel === 'mix' ? 'sel' : ''}" data-sel="mix"><span></span><span class="nm">mix</span><span class="note">levels in dB · the room</span></div>
+    ${['host', 'phones'].map(k => `<div class="row ${sel === 'tick-' + k ? 'sel' : ''}" data-sel="tick-${k}"><span></span><span class="nm">tick<small>${k}</small></span><span class="note">beat one of each row</span><span class="state" data-t="${k}" data-s></span></div>`).join('')}</div></div>` + [0, 1, 2, 3].map(k => `<div class="thread t${k}">
     <button class="who ${muted.has(k) ? 'off' : ''}" data-h="${k}" title="hear thread ${NAMES[k]} (click to mute)">${NAMES[k]}</button>
     <div>${tracks(k).map(([x, id]) => `<div class="row ${id === sel ? 'sel' : ''} ${off.has(id) ? 'muted' : ''}" data-sel="${id}"><button class="mute ${off.has(id) ? 'off' : ''}" data-m="${id}" title="hear this track while listening (click to turn it off; only for you)">${off.has(id) ? '○' : '●'}</button><span class="nm">${esc(x.name)}<small>${x.on === 'phones' ? 'phones' : 'host'}</small></span><span class="mini" ${at(id)} data-mini></span><span class="state" ${at(id)} data-s></span></div>`).join('')}
     <div class="add">add to ${NAMES[k]}: <button data-add="hits" data-th="${k}">+ hits</button> <button data-add="notes" data-th="${k}">+ notes</button></div></div></div>`).join('');
-  if (sel === 'tick') { // the tick has no sequence: it's where the script puts it
-    $('edit-one').innerHTML = `<div style="--c: #777"><h2>Tick <span class="state" data-t data-s></span></h2>
-      <div class="fields"><label>gain ${num('data-t', 'gain', kit.tick.gain, 0.05, 'loudness')}</label><button data-t data-a="hit">▶ hear it once</button></div>
-      <p class="note-big">It plays on beat one of the first bar of every row, wherever that row shows something: on the
-      phones when their screen has words or a picture, on the host when its screen does. Nothing to sequence: the
-      script's rows place it. While listening it flashes in the list as it plays.</p>
+  if (sel === 'mix') return mixer();
+  if (sel.startsWith('tick-')) { // a tick has no sequence: it's where the script puts it
+    const k = sel.slice(5), a = at(sel);
+    $('edit-one').innerHTML = `<div style="--c: #777"><h2>Tick · ${SIDE[k]} <span class="state" ${a} data-s></span></h2>
+      <div class="fields"><label>level ${num(a, 'db', dB(kit.ticks[k].gain), 0.5, 'dB')} dB</label><button ${a} data-a="hit">▶ hear it once</button></div>
+      <p class="note-big">It plays on beat one of the first bar of every row ${k === 'host' ? 'that shows something on the host, from the big speakers' : 'that shows something on the phones (words or a picture), from the phones of that thread'}.
+      Nothing to sequence: the script's rows place it. While listening it flashes in the list as it plays.</p>
       <h3>Sound <span class="hint">ChucK: g is how hard (0–1); play into out. tick.wav (the recorded wood block) can be read with SndBuf. Rendered to a sample when you stop typing.</span></h3>
-      <textarea class="code" data-t data-f="code" spellcheck="false">${esc(kit.tick.code)}</textarea></div>`;
+      <textarea class="code" ${a} data-f="code" spellcheck="false">${esc(kit.ticks[k].code)}</textarea></div>`;
     return refresh();
   }
   const x = kit.tracks[sel.slice(1)], a = at(sel), notes = x.kind === 'notes';
@@ -91,12 +96,13 @@ function draw() {
       <span>bars ${seg(a, 'bars', BARS.map(n => [n, n]), x.bars)}</span>
     </div>
     <div class="fields">
-      <label>gain ${num(a, 'gain', x.gain, 0.01, 'loudness')}</label>
+      <label>level ${num(a, 'db', dB(x.gain), 0.5, 'dB (also in the mix)')} dB</label>
       <label>swing ${num(a, 'swing', x.swing, 0.01, 'its off 16ths late by this share of a 16th (0: straight)')} of a 16th</label>
       <button ${a} data-a="hit">▶ hear it once</button>
     </div>
-    ${notes ? `<p class="hint scrollhint">↕ scroll for higher and lower notes (C1 to C8) · ↔ scroll along the ${x.bars} bar${x.bars > 1 ? 's' : ''}</p>` : ''}
-    <div class="seq ${notes ? 'notes' : ''}" ${a} data-grid></div>
+    ${notes ? `<p class="hint scrollhint">↕ scroll for higher and lower notes (C1 to C8) · ↔ scroll along the ${x.bars} bar${x.bars > 1 ? 's' : ''} · drag the bar under it to make it bigger</p>` : ''}
+    <div class="seq ${notes ? 'notes' : ''}" ${a} data-grid ${notes ? `style="height: ${rollH}px"` : ''}></div>
+    ${notes ? '<div class="grip" title="drag to make the piano roll taller or shorter">⋯ drag to resize ⋯</div>' : ''}
     <p class="hint">${notes ? 'Click an empty cell to put a note there (you hear it); drag right to hold it longer. Click a note to take it away. Any notes, any chords.' : 'Click a step: on → soft → off.'} The sequence starts again at every split and join.</p>
     <h3>Sound <span class="hint">ChucK: ${notes ? 'fun void NAME(float g, float freq, UGen out): g how hard (0–1), freq the note in Hz; each note used is rendered once, and cut off at its length' : 'fun void NAME(float g, UGen out): g is how hard (0–1)'}; play into out. Effects go here. Rendered when you stop typing.</span></h3>
     <textarea class="code" ${a} data-f="code" spellcheck="false">${esc(x.code)}</textarea></div>`;
@@ -105,6 +111,24 @@ function draw() {
   shownSel = sel;
 }
 let shownSel = null;
+// The mix: every level in dB, a side at a time (the big speakers, the phones): the side's own level, its tick, its
+// tracks; and how many phones the room has (only for listening here: the show has its own)
+let phonesN = +localStorage['sound.phones'] || 25;
+const fader = (label, a, f, v, c = '') => `<div class="fader ${c}"><span class="nm">${label}</span><input type="range" min="-60" max="${f === 'db' ? 6 : 12}" step="0.5" ${a} data-f="${f}" value="${v}"><span>${num(a, f, v, 0.5, 'dB')} dB</span></div>`;
+function mixer() {
+  const side = k => `<div class="side"><h3>${SIDE[k]}</h3>
+    ${fader(`<b>all of the ${SIDE[k]}</b>`, 'data-mix', k, kit.mix[k], 'master')}
+    ${fader('tick', `data-t="${k}"`, 'db', dB(kit.ticks[k].gain))}
+    ${kit.tracks.map((x, i) => [x, i]).filter(([x]) => x.on === k).map(([x, i]) => fader(`<span class="dot t${x.thread}"></span>${esc(x.name)} <small>${NAMES[x.thread]}</small>`, `data-x="${i}"`, 'db', dB(x.gain), `t${x.thread}`)).join('') || '<p class="hint">no tracks here</p>'}</div>`;
+  $('edit-one').innerHTML = `<h2>Mix</h2>
+    <p class="note-big">Levels in dB, saved with the sound: the show plays them. Everything is on one of two sides: the
+    two big speakers (the host) or the phones. While listening (Loop, Demo show) the room is simulated: the host's
+    sounds from the big speakers, and each thread's sounds from its share of the phones, each phone a small speaker
+    (no bass), together louder the more phones there are.</p>
+    <div class="fields"><label>phones in the room <input class="num" type="number" min="1" max="500" id="nphones" value="${phonesN}"></label> <span class="hint">(only for listening here)</span></div>
+    <div class="mixer">${side('host')}${side('phones')}</div>`;
+  refresh();
+}
 // what follows from the kit, put in place (the field being typed in is left alone)
 function refresh() {
   for (const el of document.querySelectorAll('[data-mini]')) { const x = target(el), html = x ? bars(x, false) : ''; if (el.html !== html) el.innerHTML = el.html = html; }
@@ -114,15 +138,16 @@ function refresh() {
   for (const el of document.querySelectorAll('[data-f]')) {
     const x = target(el), f = el.dataset.f;
     if (!x || el === document.activeElement) continue;
-    if (el.type === 'checkbox') el.checked = !!x[f];
-    else if (el.value !== String(x[f])) el.value = x[f];
+    const v = f === 'db' ? dB(x.gain) : x[f];
+    if (el.type === 'checkbox') el.checked = !!v;
+    else if (el.value !== String(v)) el.value = v;
   }
   for (const el of document.querySelectorAll('textarea[data-f=code]')) { if (el === document.activeElement && el.value !== target(el).code) keepCaret(el, target(el).code); fit(el); }
   samples();
   if (preview) restart();
 }
 const fit = el => { el.style.height = 'auto'; el.style.height = el.scrollHeight + 2 + 'px'; }; // the whole code, never a scrollbar
-const target = el => (el.dataset.t != null ? kit.tick : el.dataset.x != null ? kit.tracks[el.dataset.x] : el.dataset.k != null ? kit : null);
+const target = el => (el.dataset.t != null ? kit.ticks[el.dataset.t] : el.dataset.x != null ? kit.tracks[el.dataset.x] : el.dataset.mix != null ? kit.mix : el.dataset.k != null ? kit : null);
 // someone else's typing in the code you're in: put in, your caret moved along with it
 function keepCaret(el, v) {
   const old = el.value, [a, b] = [el.selectionStart, el.selectionEnd];
@@ -135,7 +160,9 @@ function keepCaret(el, v) {
 
 document.addEventListener('input', e => {
   const el = e.target, x = target(el), f = el.dataset.f;
+  if (el.id === 'nphones' && +el.value > 0) { localStorage['sound.phones'] = phonesN = +el.value; if (preview) restart(); return; }
   if (!x || !f) return;
+  if (f === 'db') { if (el.value === '' || !Number.isFinite(+el.value)) return; x.gain = +el.value <= -60 ? 0 : 10 ** (+el.value / 20); return changed(); } // (its twin, slider or number, follows)
   if (el.type === 'checkbox') x[f] = el.checked;
   else if (f === 'code') { x.code = el.value; fit(el); }
   else if (f === 'name') { x.name = el.value; const n = document.querySelector(`.row[data-sel="${sel}"] .nm`); if (n) n.firstChild.textContent = el.value; }
@@ -168,6 +195,16 @@ document.addEventListener('click', e => {
   changed(el.dataset.set === 'on');
 });
 // the piano roll: press on an empty cell for a note (heard), drag right to hold it; press on a note to take it away
+// the piano roll's height: dragged by the bar under it, kept for next time
+let rollH = +localStorage['sound.rollH'] || 334, sizing = null;
+document.addEventListener('pointerdown', e => {
+  if (!e.target.closest('.grip')) return;
+  e.preventDefault();
+  const g = document.querySelector('[data-grid].notes');
+  sizing = { g, y: e.clientY, h: g.offsetHeight };
+});
+document.addEventListener('pointermove', e => { if (sizing) sizing.g.style.height = (rollH = Math.max(120, Math.min(1100, sizing.h + e.clientY - sizing.y))) + 'px'; });
+document.addEventListener('pointerup', () => { if (sizing) { sizing = null; localStorage['sound.rollH'] = rollH; } });
 let drawing = null; // { ix (the track), s, p }: the note being drawn (found again: changed() makes the kit anew)
 document.addEventListener('pointerdown', e => {
   const el = e.target.closest('.notes i[data-p]');
@@ -202,8 +239,8 @@ function playhead(bars, t) {
   now = here;
   for (const c of document.querySelectorAll('i.now')) c.classList.remove('now');
   for (const c of document.querySelectorAll('.bar.here')) c.classList.remove('here');
-  const dbl = doubler(preview.kit), tickRow = document.querySelector('.row[data-sel="tick"]');
-  if (b && step === 0 && preview.ticks.some(t => Math.abs(t - b.t) < 1e-3)) { tickRow.classList.remove('hit'); void tickRow.offsetWidth; tickRow.classList.add('hit'); } // a row starts here
+  const dbl = doubler(preview.kit), tickRows = document.querySelectorAll('.row[data-sel^="tick-"]');
+  if (b && step === 0 && preview.ticks.some(t => Math.abs(t - b.t) < 1e-3)) for (const r of tickRows) { r.classList.remove('hit'); void r.offsetWidth; r.classList.add('hit'); } // a row starts here
   document.querySelectorAll('#list .who[data-h]').forEach((w, k) => w.classList.toggle('idle', !!b && (!b.ids.includes(k) || b.drop)));
   kit.tracks.forEach((x, n) => {
     const id = 't' + n, row = document.querySelector(`.row[data-sel="${id}"]`), on = !!b && b.ids.includes(x.thread) && !b.drop;
@@ -220,7 +257,7 @@ const stopped = () => { now = null; $('now').innerHTML = ''; for (const c of doc
 
 // ---- samples: each sound's code rendered by ChucK, kept by the server under its hash ----
 const got = new Map(); // a sample's file → { state: 'checking' | 'rendering' | 'ready' | 'error', buffer?, msg? }
-const wanted = () => [[kit.tick.code, null], ...kit.tracks.flatMap(x => (x.kind === 'notes' ? [...new Set(x.notes.map(n => n[1]))].map(p => [x.code, p]) : [[x.code, null]]))];
+const wanted = () => [[kit.ticks.host.code, null], [kit.ticks.phones.code, null], ...kit.tracks.flatMap(x => (x.kind === 'notes' ? [...new Set(x.notes.map(n => n[1]))].map(p => [x.code, p]) : [[x.code, null]]))];
 let soon, busy = false;
 function samples() { clearTimeout(soon); soon = setTimeout(fetchAll, 700); show(); } // once typing pauses
 async function fetchAll() {
@@ -259,7 +296,7 @@ function stateOf(x) {
 // Loop and Demo show wait until every sound is rendered (nothing to hear yet otherwise); the buttons say why
 function lock() {
   const all = wanted().map(([c, m]) => got.get(sampleOf(c, m))?.state ?? 'checking'), ready = all.filter(s => s === 'ready').length;
-  const bad = kit.tracks.filter(x => stateOf(x).state === 'error').map(x => `${x.name} (${NAMES[x.thread]})`).concat(stateOf(kit.tick).state === 'error' ? ['tick'] : []);
+  const bad = kit.tracks.filter(x => stateOf(x).state === 'error').map(x => `${x.name} (${NAMES[x.thread]})`).concat(['host', 'phones'].filter(k => stateOf(kit.ticks[k]).state === 'error').map(k => `tick (${k})`));
   const why = bad.length ? `fix the ChucK of ${bad.join(', ')} to listen` : ready < all.length ? `rendering sounds… ${ready} of ${all.length}` : '';
   for (const m of Object.keys(LISTEN)) {
     const b = $(m);
@@ -322,7 +359,7 @@ async function play(src, gain, len) { // one sample now (a new note: once it's r
   n.connect(g).connect(c.destination);
   n.start();
 }
-const hit = x => (x.kind === 'notes' ? play(sampleOf(x.code, x.notes[0]?.[1] ?? 60), x.gain) : play(sampleOf(x.code), x.gain)); // a notes track: its first note
+const hit = x => (!x.kind ? play(sampleOf(x.code), x.gain) : x.kind === 'notes' ? play(sampleOf(x.code, x.notes[0]?.[1] ?? 60), x.gain) : play(sampleOf(x.code), x.gain)); // a notes track: its first note
 // What you listen to over: a made-up script, 8 bars a row, words on every phone so the phones' tracks play.
 //   loop: all four threads on, nothing changing (no drops, no 8ths, swung fully), round and round
 //   demo: a show might go like this: A → AB → ABCD → AB → A, with its splits and joins
@@ -331,7 +368,7 @@ const LISTEN = {
   demo: { label: 'Demo show', what: 'a made-up script (A → AB → ABCD → AB → A, 8 bars each) to give an idea of a show. A real script’s rows decide when each thread plays.' },
 };
 function made(bpm, loop) {
-  const dur = (8 * 240) / bpm, cell = () => ({ big: null, small: { kind: 'text', text: Array(32).fill('la').join(' ') } });
+  const dur = (8 * 240) / bpm, cell = () => ({ big: { kind: 'text', text: 'la' }, small: { kind: 'text', text: Array(32).fill('la').join(' ') } });
   const threads = loop ? [{}, { parent: 0, spans: [[0, null]] }, { parent: 0, spans: [[0, null]] }, { parent: 1, spans: [[0, null]] }]
     : [{}, { parent: 0, spans: [[1, 4]] }, { parent: 0, spans: [[2, 3]] }, { parent: 1, spans: [[2, 3]] }];
   return compile(toPiece({ bpm, threads, rows: Array.from({ length: loop ? 2 : 5 }, () => ({ dur, cells: [cell(), cell(), cell(), cell()] })) }).beats);
@@ -341,9 +378,22 @@ let preview = null; // { mode, kit, t0, length, bars, ticks, play }
 function restart() {
   const loop = preview.mode === 'loop', on = { ...kit, tracks: kit.tracks.filter((x, i) => !off.has('t' + i)) }, k = loop ? { ...on, build: 0, drop: false, double: false, end: false } : on;
   const { cues, length } = made(BPM, loop), bars = grid(cues, length, BPM, k);
-  const evs = [...events(cues, 'big', length, 0, bars, k), ...events(cues, 'small', length, 0, bars, k)].sort((a, b) => a.t - b.t);
+  // the room: each phone a small speaker, about 24 dB under the big speakers; a thread's share of the phones together
+  // (not in step: their powers add, √n); on their own layer, through a high-pass (no bass from a phone)
+  const phone = e => ({ ...e, gain: e.gain * Math.sqrt(Math.max(1, phonesN / e.ids.length)) * 10 ** (-24 / 20), bus: 'phones' });
+  const evs = [...events(cues, 'big', length, 0, bars, k), ...events(cues, 'small', length, 0, bars, k).map(phone)].sort((a, b) => a.t - b.t);
+  room();
   preview.play?.(null, {}); // what the last one was sounding stops
-  Object.assign(preview, { kit: k, length, bars, ticks: evs.filter(e => e.src === sampleOf(kit.tick.code)).map(e => e.t), play: player(evs) });
+  Object.assign(preview, { kit: k, length, bars, ticks: evs.filter(e => e.src === sampleOf(kit.ticks.host.code) || e.src === sampleOf(kit.ticks.phones.code)).map(e => e.t), play: player(evs) });
+}
+let roomed = false;
+function room() { // once: the phones' layer through a high-pass, as small speakers sound
+  if (roomed) return;
+  roomed = true;
+  const b = bus('phones'), hp = audio().createBiquadFilter();
+  Object.assign(hp, { type: 'highpass' }).frequency.value = 400;
+  b.disconnect();
+  b.connect(hp).connect(output());
 }
 function listen(mode) {
   unlock();
@@ -364,7 +414,7 @@ function listen(mode) {
     requestAnimationFrame(frame);
     const t = (audio().currentTime - preview.t0) % preview.length, buffers = {};
     for (const [src, s] of got) if (s.buffer) buffers[src] = s.buffer;
-    preview.play(t, buffers, e => !muted.has(e.bus ?? e.ids?.[e.lane] ?? -1));
+    preview.play(t, buffers, e => !muted.has(e.lane != null ? e.ids[e.lane] : e.bus ?? -1));
     playhead(preview.bars, t);
   })();
 }

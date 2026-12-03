@@ -9,7 +9,8 @@
 //     notes:  notes: [[step (0…bars×16−1), MIDI note, length in 16ths]]; code `fun void NAME(float g, float freq,
 //             UGen out) { … }`, rendered once per note used (sampleOf(code, midi)), cut off at its length
 //   A sequence starts again at every change (a split or a join): step (n % bars)×16 + s of bar n since it.
-//   tick: { gain, code }: no sequence, it plays on beat one of every row that shows something
+//   ticks: { host, phones }: each { gain, code }; no sequence, it plays on beat one of every row that shows something
+//   mix: { host, phones }: each side's level in dB (the big speakers, the phones), over its tracks' gains
 //   every track's swing (its off 16ths late by up to this share of a 16th); the script's: build (bars after a change
 //   it takes every track to swing fully; 0: at once),
 //   drop (the bar before a split silent), double (the bar before a join: thread A's first drum in 8ths), end (the
@@ -80,7 +81,8 @@ const every = (bars, f) => Array.from({ length: bars * 16 }, (_, i) => f(i % 16,
 
 export const KIT = {
   build: 16, drop: true, double: true, end: true,
-  tick: { gain: 0.5, code: TICK },
+  ticks: { host: { gain: 0.5, code: TICK }, phones: { gain: 0.5, code: TICK } },
+  mix: { host: 0, phones: 0 },
   tracks: [
     { name: 'kick', on: 'host', kind: 'hits', thread: 0, bars: 4, gain: 1, steps: every(4, (s, b) => (s % 4 === 0 ? 1 : b === 3 && s === 14 ? 0.8 : 0)), code: `// four on the floor's kick: a sine falling from 168 Hz to 48 Hz. (Thread A's hits duck the other threads,
 // as deep as they read fast: the sidechain.) g: how hard (0–1); play into out.
@@ -203,7 +205,8 @@ export function kitOf(sound = {}) {
   });
   return {
     build: num(sound.build, KIT.build, 0, 64),
-    tick: { gain: num(sound.tick?.gain, KIT.tick.gain, 0, 2), code: typeof sound.tick?.code === 'string' ? sound.tick.code : KIT.tick.code },
+    ticks: Object.fromEntries(['host', 'phones'].map(k => { const t = sound.ticks?.[k] ?? sound.tick; return [k, { gain: num(t?.gain, 0.5, 0, 2), code: typeof t?.code === 'string' ? t.code : TICK }]; })), // (an older sound's one tick: both)
+    mix: { host: num(sound.mix?.host, 0, -60, 12), phones: num(sound.mix?.phones, 0, -60, 12) },
     drop: sound.drop ?? KIT.drop, double: sound.double ?? KIT.double, end: sound.end ?? KIT.end,
     tracks: (Array.isArray(sound.tracks) ? sound.tracks : old()).map(track).filter(Boolean),
   };
