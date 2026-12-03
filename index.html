@@ -45,7 +45,7 @@
   textarea.code { display: block; box-sizing: border-box; width: 100%; font: 12.5px/1.5 ui-monospace, Menlo, monospace; tab-size: 2; border: 1px solid #ccc; border-radius: 4px; padding: 8px 10px; overflow: hidden; resize: none; }
   #now { font-variant-numeric: tabular-nums; } #now:empty { display: none; }
   .pill { display: inline-block; min-width: 16px; text-align: center; border-radius: 8px; background: var(--c); color: #fff; font-size: 11px; font-weight: 600; margin-right: 2px; padding: 0 3px; } .pill.off { background: #ccc; }
-  .row.idle { opacity: .25; transition: opacity .15s; } .row { transition: opacity .15s; }
+  .row.idle > :not(.ms) { opacity: .25; } .row > * { transition: opacity .15s; }
   .row.hit .nm { animation: hit .25s ease-out; } @keyframes hit { from { color: var(--c); text-shadow: 0 0 1px var(--c); } }
   .seq i.now { outline: 2px solid #222; }
   /* the step playing now, in every little sequence: a dark cell (its colour kept if it sounds), its bar marked */
