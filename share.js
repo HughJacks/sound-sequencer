@@ -1,6 +1,6 @@
 // Standalone (GitHub Pages, no server): stands in for the app's share.js. The sound is kept in this browser
 // (localStorage; other tabs follow), and exported or imported as a JSON file; the samples ChucK renders are kept in
-// the browser's cache (Cache API) instead of on a server. Adds Export, Import and Reset to the page's header.
+// the browser's cache (Cache API) instead of on a server. Adds Import and Reset to the page's header (the page itself downloads sound.json).
 if (!location.hash) history.replaceState(null, '', location.pathname + location.search + '#local'); // the editor saves only with a "key"
 const STORE = 'sound-sequencer', CACHE = 'sound-sequencer-samples';
 const here = u => new URL(u, location.href).href, box = () => (self.caches ? caches.open(CACHE) : null);
@@ -20,13 +20,8 @@ export function share({ onDoc, onStatus }) {
   addEventListener('storage', e => { if (e.key === STORE) onDoc(read() ?? {}); }); // another tab's change
 
   const bar = document.createElement('span');
-  bar.innerHTML = '<button id="export" title="download this sound as a .json file">Export</button> <label class="import"><button type="button" title="load a sound from a .json file">Import</button><input type="file" accept=".json,application/json" hidden></label> <button id="reset" title="back to the default sound">Reset</button>';
+  bar.innerHTML = '<label class="import"><button type="button" title="load a sound from a .json file">Import</button><input type="file" accept=".json,application/json" hidden></label> <button id="reset" title="back to the default sound">Reset</button>';
   document.querySelector('header').append(bar);
-  bar.querySelector('#export').onclick = () => {
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([JSON.stringify(read() ?? {}, null, 1)], { type: 'application/json' })), download: 'sound.json' });
-    a.click();
-    URL.revokeObjectURL(a.href);
-  };
   const file = bar.querySelector('input');
   bar.querySelector('.import button').onclick = () => file.click();
   file.onchange = async () => {
