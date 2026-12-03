@@ -15,11 +15,14 @@
   .who.blank { background: none; cursor: default; }
   .row .note { color: #999; font-size: 11px; }
   .row[data-sel=tick] .nm { grid-column: 2; }
+  .ms { display: flex; gap: 2px; } .ms button { width: 16px; height: 16px; padding: 0; border: 1px solid #ccc; border-radius: 3px; background: #fff; color: #999; font-size: 9px; font-weight: 700; line-height: 14px; cursor: pointer; }
+  .ms .m.on { background: #555; border-color: #555; color: #fff; } .ms .s.on { background: #f5c400; border-color: #d9ad00; color: #222; }
+  #solo:empty { display: none; } #solo { background: #fff3b0; border-radius: 4px; padding: 1px 6px; } #solo button { font-size: 11px; margin-left: 4px; }
   .mute { border: 0; background: none; padding: 0; color: var(--c); font-size: 13px; cursor: pointer; } .mute.off { color: #bbb; } .row.muted .nm, .row.muted .mini { opacity: .35; }
   .note-big { max-width: 640px; color: #444; }
   .who.off { background: #ddd; color: #999; } .who.idle { opacity: .25; }
   .thread > div { flex: 1; }
-  .row { display: grid; grid-template-columns: 16px 56px auto 1fr; gap: 8px; align-items: center; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+  .row { display: grid; grid-template-columns: 36px 56px auto 1fr; gap: 8px; align-items: center; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
   .row:hover { background: #f4f4f4; } .row.sel { background: #eee; box-shadow: inset 3px 0 var(--c); }
   .row .state { font-size: 11px; text-align: right; }
   .mini .bar { display: flex; gap: 1px; margin-bottom: 1px; } .mini i { width: 6px; height: 5px; background: #e6e6e6; }
@@ -82,6 +85,7 @@
   <button id="loop" title="every track on every thread, round and round">▶ Loop</button>
   <button id="demo" title="a made-up show: threads splitting and joining">▶ Demo show</button>
   <span id="waiting"></span>
+  <span id="solo"></span>
   <span id="controls"></span>
   <span id="now" title="what the preview is playing now"></span>
   <span id="status"></span>

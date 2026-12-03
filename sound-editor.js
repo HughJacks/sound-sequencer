@@ -119,8 +119,9 @@ function draw() {
     <div class="row ${sel === 'mix' ? 'sel' : ''}" data-sel="mix"><span></span><span class="nm">mix</span><span class="note">levels in dB · the room</span></div>
     ${['host', 'phones'].map(k => `<div class="row ${sel === 'tick-' + k ? 'sel' : ''}" data-sel="tick-${k}"><span></span><span class="nm">tick<small>${k}</small></span><span class="note">beat one of each row</span><span class="state" data-t="${k}" data-s></span></div>`).join('')}</div></div>` + [0, 1, 2, 3].map(k => `<div class="thread t${k}">
     <button class="who ${muted.has(k) ? 'off' : ''}" data-h="${k}" title="hear thread ${NAMES[k]} (click to mute)">${NAMES[k]}</button>
-    <div>${tracks(k).map(([x, id]) => `<div class="row ${id === sel ? 'sel' : ''} ${off.has(id) ? 'muted' : ''}" data-sel="${id}"><button class="mute ${off.has(id) ? 'off' : ''}" data-m="${id}" title="hear this track while listening (click to turn it off; only for you)">${off.has(id) ? '○' : '●'}</button><span class="nm">${esc(x.name)}<small>${x.on === 'phones' ? 'phones' : 'host'}</small></span><canvas class="mini" ${at(id)} data-mini></canvas><span class="state" ${at(id)} data-s></span></div>`).join('')}
+    <div>${tracks(k).map(([x, id]) => `<div class="row ${id === sel ? 'sel' : ''} ${silent(id) ? 'muted' : ''}" data-sel="${id}"><span class="ms"><button class="m ${off.has(id) ? 'on' : ''}" data-m="${id}" title="mute: turn this track off while listening (only for you)">M</button><button class="s ${solo.has(id) ? 'on' : ''}" data-solo="${id}" title="solo: hear only this track (and any others soloed) while listening">S</button></span><span class="nm">${esc(x.name)}<small>${x.on === 'phones' ? 'phones' : 'host'}</small></span><canvas class="mini" ${at(id)} data-mini></canvas><span class="state" ${at(id)} data-s></span></div>`).join('')}
     <div class="add">add to ${NAMES[k]}: <button data-add="hits" data-th="${k}">+ hits</button> <button data-add="notes" data-th="${k}">+ notes</button></div></div></div>`).join('');
+  soloed();
   if (sel === 'mix') return mixer();
   if (sel.startsWith('tick-')) { // a tick has no sequence: it's where the script puts it
     const k = sel.slice(5), a = at(sel);
@@ -222,11 +223,12 @@ document.addEventListener('input', e => {
   changed();
 });
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-m], [data-sel], [data-h], [data-a], [data-set], [data-add], [data-grid]:not(.notes) i[data-i]'); // (a little sequence's steps: just its track's row, picked)
+  const el = e.target.closest('[data-m], [data-solo], [data-clear-solo], [data-sel], [data-h], [data-a], [data-set], [data-add], [data-grid]:not(.notes) i[data-i]'); // (a little sequence's steps: just its track's row, picked)
   if (!el) return;
-  if (el.dataset.m) { // one track on or off while listening (yours only: the show plays them all)
-    const id = el.dataset.m; if (off.has(id)) off.delete(id); else off.add(id);
-    el.classList.toggle('off', off.has(id)); el.textContent = off.has(id) ? '○' : '●'; el.closest('.row').classList.toggle('muted', off.has(id));
+  if (el.dataset.m || el.dataset.solo || el.dataset.clearSolo != null) { // mute and solo, while listening (yours only: the show plays them all)
+    const set = el.dataset.m ? off : solo, id = el.dataset.m || el.dataset.solo;
+    if (el.dataset.clearSolo != null) solo.clear(); else if (set.has(id)) set.delete(id); else set.add(id);
+    soloed();
     if (preview) restart();
     return;
   }
@@ -296,11 +298,11 @@ function playhead(bars, t) {
     const id = row.dataset.sel, x = kit.tracks[id.slice(1)];
     if (!x) return;
     const on = !!b && b.ids.includes(x.thread) && !b.drop, i = on ? (b.n % x.bars) * 16 + step : -1;
-    row.classList.toggle('idle', !!b && (!on || muted.has(x.thread) || off.has(id))); // off now, or muted: dimmed
+    row.classList.toggle('idle', !!b && (!on || muted.has(x.thread) || silent(id))); // off now, or muted: dimmed
     nowAt.set(x, i);
     drawMini(row.querySelector('canvas'), x, i);
     const v = !on ? 0 : b.double && x === dbl ? +(step % 2 === 0) : stepsOf(x)[i];
-    if (v > 0 && !muted.has(x.thread) && !off.has(id)) flash(row.querySelector('.nm'));
+    if (v > 0 && !muted.has(x.thread) && !silent(id)) flash(row.querySelector('.nm'));
   });
   // the track being edited: its step marked in the big sequence, or a column on the roll
   const x = kit.tracks[sel.slice(1)], i = x ? nowAt.get(x) ?? -1 : -1, grid = document.querySelector('[data-grid]');
@@ -437,10 +439,21 @@ function made(bpm, loop) {
     : [{}, { parent: 0, spans: [[1, 4]] }, { parent: 0, spans: [[2, 3]] }, { parent: 1, spans: [[2, 3]] }];
   return compile(toPiece({ bpm, threads, rows: Array.from({ length: loop ? 2 : 5 }, () => ({ dur, cells: [cell(), cell(), cell(), cell()] })) }).beats);
 }
-const muted = new Set(), off = new Set(); // threads, tracks (t<i>) turned off while listening
+const muted = new Set(), off = new Set(), solo = new Set(); // threads, tracks (t<i>) muted, tracks soloed while listening
+// a track not heard while listening: muted, or something else is soloed (soloing beats muting, as on a desk)
+const silent = id => (solo.size ? !solo.has(id) : off.has(id));
+function soloed() { // the buttons, the rows and the header's solo line put right
+  document.querySelectorAll('#list .row[data-sel^="t"]:not([data-sel^="tick"])').forEach(r => {
+    const id = r.dataset.sel;
+    r.classList.toggle('muted', silent(id));
+    r.querySelector('.m')?.classList.toggle('on', off.has(id));
+    r.querySelector('.s')?.classList.toggle('on', solo.has(id));
+  });
+  $('solo').innerHTML = solo.size ? `<b>solo:</b> ${[...solo].map(id => esc(kit.tracks[id.slice(1)]?.name)).join(', ')} <button data-clear-solo title="hear everything again">clear solo</button>` : '';
+}
 let preview = null; // { mode, kit, t0, length, bars, ticks, play }
 function restart() {
-  const loop = preview.mode === 'loop', on = { ...kit, tracks: kit.tracks.filter((x, i) => !off.has('t' + i)) }, k = loop ? { ...on, build: 0, drop: false, double: false, end: false } : on;
+  const loop = preview.mode === 'loop', on = { ...kit, tracks: kit.tracks.filter((x, i) => !silent('t' + i)), ticks: solo.size ? { host: { ...kit.ticks.host, gain: 0 }, phones: { ...kit.ticks.phones, gain: 0 } } : kit.ticks } // (soloing: the ticks too are quiet), k = loop ? { ...on, build: 0, drop: false, double: false, end: false } : on;
   const { cues, length } = made(BPM, loop), bars = grid(cues, length, BPM, k);
   // the room: each phone a small speaker, about 24 dB under the big speakers; a thread's share of the phones together
   // (not in step: their powers add, √n); on their own layer, through a high-pass (no bass from a phone)
