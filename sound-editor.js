@@ -372,7 +372,6 @@ function lock() {
     b.disabled = !!why && preview?.mode !== m; // (one playing can always be stopped)
     b.title = why || LISTEN[m].what;
   }
-  if ($('wav').textContent !== 'rendering…') { $('wav').disabled = !!why; $('wav').title = why || '16 bars of the loop, as Loop plays it (mix, room, mutes and solos), to loop seamlessly'; }
   $('waiting').textContent = why && !preview ? why : '';
   $('waiting').className = bad.length ? 'err' : '';
 }
@@ -505,40 +504,6 @@ function listen(mode) {
     playhead(preview.bars, t);
   })();
 }
-// ---- downloads: the sound's data, and 16 bars of the loop as a WAV ----
-const download = (blob, name) => { const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: name }); a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
-$('json').onclick = () => download(new Blob([JSON.stringify(kit, null, 1)], { type: 'application/json' }), 'sound.json');
-// The loop rendered offline as Loop plays it (the same events, mix, room, limiter, mutes and solos): exactly 16 bars,
-// what still rings at the end added back onto the start, so the file loops without a seam.
-$('wav').onclick = async () => {
-  const b = $('wav'), was = b.textContent;
-  b.disabled = true; b.textContent = 'rendering…';
-  try {
-    const { length, evs } = score('loop'), TAIL = 4, N = Math.round(length * SR), ctx = new OfflineAudioContext(1, N + TAIL * SR, SR);
-    const lim = Object.assign(ctx.createDynamicsCompressor(), {});
-    Object.entries({ threshold: -6, knee: 0, ratio: 20, attack: 0.002, release: 0.1 }).forEach(([k, v]) => (lim[k].value = v)); // sound.js's limiter
-    lim.connect(ctx.destination);
-    const hp = ctx.createBiquadFilter();
-    hp.type = 'highpass'; hp.frequency.value = 400; hp.connect(lim);
-    const buses = {}, busOf = k => (k == null ? lim : (buses[k] ??= (() => { const g = ctx.createGain(); g.connect(k === 'phones' ? hp : lim); return g; })()));
-    for (const e of evs) {
-      const buf = got.get(e.src)?.buffer;
-      if (!buf || e.t >= length || !heard(e)) continue;
-      const n = new AudioBufferSourceNode(ctx, { buffer: buf }), g = ctx.createGain();
-      g.gain.value = e.gain;
-      if (e.len != null) { g.gain.setValueAtTime(e.gain, e.t + Math.max(0, e.len - 0.05)); g.gain.linearRampToValueAtTime(0, e.t + e.len); }
-      n.connect(g).connect(busOf(e.bus));
-      if (e.duck) e.duck.forEach((d, k) => { if (k && d > 0) { const p = busOf(k).gain; p.cancelScheduledValues(e.t); p.setValueAtTime(1 - d, e.t); p.setTargetAtTime(1, e.t, 0.12); } });
-      n.start(e.t);
-      if (e.len != null) n.stop(e.t + e.len + 0.01);
-    }
-    const y = (await ctx.startRendering()).getChannelData(0), out = y.slice(0, N);
-    for (let i = 0; i < TAIL * SR; i++) out[i % N] += y[N + i]; // the tail, round onto the start
-    download(new Blob([wavOf(out)], { type: 'audio/wav' }), `sound-16-bars-${kit.bpm}bpm.wav`);
-  } catch (e) { alert('Could not make the WAV: ' + e.message); }
-  b.textContent = was;
-  lock();
-};
 $('loop').onclick = () => listen('loop');
 $('demo').onclick = () => listen('demo');
 render(); // (again once the live sound arrives)
