@@ -9,6 +9,8 @@
 //   cell: null | { kind: 'text', text, font? ('serif': Adobe Garamond Pro; else Neue Haas), speed? (SPEEDS), show?: n, showBy?: 'chars' (n words,
 //         or up to n characters, on screen at once; default 1 word) } | { kind: 'image', src } | { kind: 'video', src, from, sound? (true: its audio plays) }
 //   each: { kind: 'text' | 'image', items: [...], big: cell, font?, speed?, show?, showBy? }
+// A row may carry `group` (an id in the sheet's `groups`: { id: { name } }): a named folder of rows, for organizing a
+// long piece in the editor. Only the editor reads it; it changes nothing that plays (no timing, no threads).
 // All text is RSVP, at its speed (SPEEDS), looped whole to fill the row; or with no speed at the pace that fills it.
 // A row lasts a whole number of measures at the sheet's `bpm` (default reactive.js BPM): kept in seconds, snapped
 // (snap) as it's played and as the editor shows it, so every row starts on a downbeat.
