@@ -41,20 +41,66 @@ const num = (a, f, v, step, title) => `<input class="num" type="number" step="${
 const seg = (a, f, opts, v) => opts.map(([o, l]) => `<button class="seg ${o === v ? 'on' : ''}" ${a} data-set="${f}" data-v="${o}">${l}</button>`).join('');
 const tracks = k => kit.tracks.map((x, i) => [x, 't' + i]).filter(([x]) => x.thread === k);
 // where a track sounds in each step: velocity (hits) or 1 where a note starts (notes)
-const stepsOf = x => (x.kind === 'notes' ? Array.from({ length: x.bars * 16 }, (_, i) => +x.notes.some(n => n[0] === i)) : x.steps);
-// a track's steps as rows of 16 (a bar a row); the small one in the list, the big one to edit (hits)
-const bars = (x, big) => { const st = stepsOf(x); return Array.from({ length: x.bars }, (_, b) => `<div class="bar">${big ? `<span class="n">${b + 1}</span>` : ''}${st.slice(b * 16, b * 16 + 16).map((v, s) => `<i class="${v >= 0.75 ? 'on' : v > 0 ? 'soft' : ''}" data-i="${b * 16 + s}"></i>`).join('')}</div>`).join(''); };
+const stepsOf = x => { if (x.kind !== 'notes') return x.steps; const on = new Set(x.notes.map(n => n[0])); return Array.from({ length: x.bars * 16 }, (_, i) => +on.has(i)); };
+// a hits track's big sequence: rows of 16 (a bar a row), to click (at most 256 cells: elements are fine)
+const bars = x => Array.from({ length: x.bars }, (_, b) => `<div class="bar"><span class="n">${b + 1}</span>${x.steps.slice(b * 16, b * 16 + 16).map((v, s) => `<i class="${v >= 0.75 ? 'on' : v > 0 ? 'soft' : ''}" data-i="${b * 16 + s}"></i>`).join('')}</div>`).join('');
+
+// The little sequences and the piano roll are drawn on canvases: thousands of cells as page elements made every change
+// and every step of the playhead slow. Each is drawn again only when what it shows changed (cv.sig).
+const DPR = Math.min(2, devicePixelRatio || 1);
+const colour = el => getComputedStyle(el).getPropertyValue('--c').trim() || '#777';
+function sized(cv, w, h) {
+  if (cv.width !== Math.round(w * DPR) || cv.height !== Math.round(h * DPR)) { cv.width = Math.round(w * DPR); cv.height = Math.round(h * DPR); cv.style.width = w + 'px'; cv.style.height = h + 'px'; }
+  const g = cv.getContext('2d');
+  g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  g.clearRect(0, 0, w, h);
+  return g;
+}
+// a track's little sequence in the list: a row of 16 per bar; `now` the step playing (dark)
+function drawMini(cv, x, now = -1) {
+  const st = stepsOf(x), sig = st.join() + '|' + now;
+  if (cv.sig === sig) return;
+  cv.sig = sig;
+  const g = sized(cv, 16 * 7, x.bars * 6), c = colour(cv);
+  st.forEach((v, i) => {
+    const X = (i % 16) * 7, Y = Math.floor(i / 16) * 6;
+    g.globalAlpha = v > 0 && v < 0.75 && i !== now ? 0.45 : 1;
+    g.fillStyle = v > 0 ? c : i === now ? '#222' : i % 4 === 0 ? '#d6d6d6' : '#e6e6e6';
+    g.fillRect(X, Y, 6, 5);
+    if (i === now && v > 0) { g.strokeStyle = '#222'; g.strokeRect(X + 0.5, Y + 0.5, 5, 4); }
+  });
+  if (now >= 0) { g.globalAlpha = 1; g.fillStyle = '#222'; g.fillRect(0, Math.floor(now / 16) * 6, 1, 5); } // the bar it's in
+}
 // a notes track's piano roll: a row per note (every note ChucK can be given, highest on top), a cell per 16th, the
 // bars side by side; it scrolls both ways (opened at the track's `low`), names and bar numbers kept in view
-const LOWEST = 24, ROW = 12; // C1; a row's height in px (sound.html)
-function roll(x) {
-  const held = new Map(); // "step,note" → 'on' | 'held'
-  for (const [s, p, l] of x.notes) for (let i = 0; i < l && s + i < x.bars * 16; i++) held.set(`${s + i},${p}`, i ? (held.get(`${s + i},${p}`) ?? 'held') : 'on');
-  const ps = Array.from({ length: ROLL_TOP - LOWEST + 1 }, (_, r) => ROLL_TOP - r), B = Array.from({ length: x.bars }, (_, b) => b);
-  return `<div class="bar head"><span class="n"></span>${B.map(b => `<span class="g">bar ${b + 1}</span>`).join('')}</div>`
-    + ps.map(p => `<div class="bar ${BLACK(p) ? 'blk' : ''} ${p % 12 === 0 ? 'c' : ''}"><span class="n">${NOTE(p)}</span>${B.map(b => `<span class="g">${Array.from({ length: 16 }, (_, s) => `<i class="${held.get(`${b * 16 + s},${p}`) ?? ''}" data-i="${b * 16 + s}" data-p="${p}"></i>`).join('')}</span>`).join('')}</div>`).join('');
+const LOWEST = 24, RH = 12, CW = 14, BARW = 16 * CW + 8; // C1; a row, a step and a bar in px
+const PS = Array.from({ length: ROLL_TOP - LOWEST + 1 }, (_, r) => ROLL_TOP - r);
+const xOf = i => Math.floor(i / 16) * BARW + (i % 16) * CW;
+const rollHtml = x => `<div class="rhead"><span class="n"></span>${Array.from({ length: x.bars }, (_, b) => `<span class="g">bar ${b + 1}</span>`).join('')}</div>
+  <div class="rbody"><div class="keys">${PS.map(p => `<span class="${p % 12 === 0 ? 'c' : ''}">${NOTE(p)}</span>`).join('')}</div><div class="rwrap"><canvas class="roll"></canvas><div class="ph" hidden></div></div></div>`;
+function drawRoll(cv, x) {
+  const sig = JSON.stringify(x.notes) + x.bars;
+  if (cv.sig === sig) return;
+  cv.sig = sig;
+  const n = x.bars * 16, g = sized(cv, x.bars * BARW, PS.length * RH), c = colour(cv);
+  PS.forEach((p, r) => { // the empty grid: black keys darker, every beat marked, a line under each C
+    const blk = BLACK(p);
+    for (let i = 0; i < n; i++) { g.fillStyle = i % 4 === 0 ? (blk ? '#d9d9d9' : '#e4e4e4') : blk ? '#e6e6e6' : '#f2f2f2'; g.fillRect(xOf(i), r * RH, CW - 1, RH - 1); }
+    if (p % 12 === 0) { g.fillStyle = '#c4c4c4'; for (let b = 0; b < x.bars; b++) g.fillRect(b * BARW, r * RH + RH - 1, 16 * CW - 1, 1); }
+  });
+  g.fillStyle = c;
+  for (const [s, p, l] of x.notes) {
+    const r = ROLL_TOP - p;
+    for (let i = s; i < Math.min(n, s + l); i++) { g.globalAlpha = i === s ? 1 : 0.55; g.fillRect(xOf(i), r * RH, CW - 1, RH - 1); }
+  }
+  g.globalAlpha = 1;
 }
-const toLow = x => { const el = document.querySelector(`[data-grid].notes[data-x]`); if (el) el.scrollTop = (ROLL_TOP - (x.low + ROLL - 1)) * ROW; };
+// a point on the roll: its step and note (null between bars or off the grid)
+function cellAt(cv, e) {
+  const r = cv.getBoundingClientRect(), X = e.clientX - r.left, Y = e.clientY - r.top, b = Math.floor(X / BARW), s = Math.floor((X - b * BARW) / CW), row = Math.floor(Y / RH);
+  return s < 16 && b >= 0 && row >= 0 && row < PS.length ? { i: b * 16 + s, p: PS[row] } : null;
+}
+const toLow = x => { const el = document.querySelector('[data-grid].notes'); if (el) el.scrollTop = (ROLL_TOP - (x.low + ROLL - 1)) * RH; };
 
 function render() {
   const f = document.activeElement, keep = f?.dataset?.f && { sel: [...f.attributes].filter(a => a.name.startsWith('data-')).map(a => `[${a.name}="${a.value}"]`).join(''), a: f.selectionStart, b: f.selectionEnd };
@@ -73,7 +119,7 @@ function draw() {
     <div class="row ${sel === 'mix' ? 'sel' : ''}" data-sel="mix"><span></span><span class="nm">mix</span><span class="note">levels in dB · the room</span></div>
     ${['host', 'phones'].map(k => `<div class="row ${sel === 'tick-' + k ? 'sel' : ''}" data-sel="tick-${k}"><span></span><span class="nm">tick<small>${k}</small></span><span class="note">beat one of each row</span><span class="state" data-t="${k}" data-s></span></div>`).join('')}</div></div>` + [0, 1, 2, 3].map(k => `<div class="thread t${k}">
     <button class="who ${muted.has(k) ? 'off' : ''}" data-h="${k}" title="hear thread ${NAMES[k]} (click to mute)">${NAMES[k]}</button>
-    <div>${tracks(k).map(([x, id]) => `<div class="row ${id === sel ? 'sel' : ''} ${off.has(id) ? 'muted' : ''}" data-sel="${id}"><button class="mute ${off.has(id) ? 'off' : ''}" data-m="${id}" title="hear this track while listening (click to turn it off; only for you)">${off.has(id) ? '○' : '●'}</button><span class="nm">${esc(x.name)}<small>${x.on === 'phones' ? 'phones' : 'host'}</small></span><span class="mini" ${at(id)} data-mini></span><span class="state" ${at(id)} data-s></span></div>`).join('')}
+    <div>${tracks(k).map(([x, id]) => `<div class="row ${id === sel ? 'sel' : ''} ${off.has(id) ? 'muted' : ''}" data-sel="${id}"><button class="mute ${off.has(id) ? 'off' : ''}" data-m="${id}" title="hear this track while listening (click to turn it off; only for you)">${off.has(id) ? '○' : '●'}</button><span class="nm">${esc(x.name)}<small>${x.on === 'phones' ? 'phones' : 'host'}</small></span><canvas class="mini" ${at(id)} data-mini></canvas><span class="state" ${at(id)} data-s></span></div>`).join('')}
     <div class="add">add to ${NAMES[k]}: <button data-add="hits" data-th="${k}">+ hits</button> <button data-add="notes" data-th="${k}">+ notes</button></div></div></div>`).join('');
   if (sel === 'mix') return mixer();
   if (sel.startsWith('tick-')) { // a tick has no sequence: it's where the script puts it
@@ -131,8 +177,13 @@ function mixer() {
 }
 // what follows from the kit, put in place (the field being typed in is left alone)
 function refresh() {
-  for (const el of document.querySelectorAll('[data-mini]')) { const x = target(el), html = x ? bars(x, false) : ''; if (el.html !== html) el.innerHTML = el.html = html; }
-  for (const el of document.querySelectorAll('[data-grid]')) { const x = target(el), html = !x ? '' : x.kind === 'notes' ? roll(x) : bars(x, true); if (el.html !== html) { el.innerHTML = el.html = html; now = null; } }
+  for (const el of document.querySelectorAll('[data-mini]')) { const x = target(el); if (x) drawMini(el, x, nowAt.get(x) ?? -1); }
+  for (const el of document.querySelectorAll('[data-grid]')) {
+    const x = target(el);
+    if (!x) continue;
+    if (x.kind === 'notes') { if (el.bars !== x.bars) { el.innerHTML = rollHtml(x); el.bars = x.bars; } drawRoll(el.querySelector('canvas'), x); }
+    else { const html = bars(x); if (el.html !== html) { el.innerHTML = el.html = html; now = null; } }
+  }
   document.querySelectorAll('#list .row[data-sel^="t"] .nm').forEach(n => { const x = kit.tracks[n.parentNode.dataset.sel.slice(1)]; if (x && n.firstChild.textContent !== x.name) n.firstChild.textContent = x.name; });
   for (const el of document.querySelectorAll('[data-set]')) el.classList.toggle('on', String(target(el)?.[el.dataset.set]) === el.dataset.v);
   for (const el of document.querySelectorAll('[data-f]')) {
@@ -207,53 +258,66 @@ document.addEventListener('pointermove', e => { if (sizing) sizing.g.style.heigh
 document.addEventListener('pointerup', () => { if (sizing) { sizing = null; localStorage['sound.rollH'] = rollH; } });
 let drawing = null; // { ix (the track), s, p }: the note being drawn (found again: changed() makes the kit anew)
 document.addEventListener('pointerdown', e => {
-  const el = e.target.closest('.notes i[data-p]');
-  if (!el) return;
+  const cv = e.target.closest?.('canvas.roll'), at = cv && cellAt(cv, e);
+  if (!at) return;
   e.preventDefault();
-  const x = target(el.closest('[data-x]')), i = +el.dataset.i, p = +el.dataset.p;
+  const ix = +cv.closest('[data-x]').dataset.x, x = kit.tracks[ix], { i, p } = at;
   const hitNote = x.notes.findIndex(([s, q, l]) => q === p && s <= i && i < s + l);
   if (hitNote >= 0) { x.notes.splice(hitNote, 1); return changed(); }
   x.notes.push([i, p, 1]);
-  drawing = { ix: +el.closest('[data-x]').dataset.x, s: i, p };
+  drawing = { ix, s: i, p, cv };
   play(sampleOf(x.code, p), x.gain, 0.4);
   changed();
 });
 document.addEventListener('pointermove', e => {
   if (!drawing) return;
-  const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('.notes i[data-p]');
-  const note = kit.tracks[drawing.ix]?.notes.find(n => n[0] === drawing.s && n[1] === drawing.p);
-  if (!el || !note || +el.dataset.i < note[0]) return;
-  const l = +el.dataset.i - note[0] + 1;
-  if (l !== note[2]) { note[2] = l; refreshGrid(); }
+  const at = cellAt(drawing.cv, e), x = kit.tracks[drawing.ix], note = x?.notes.find(n => n[0] === drawing.s && n[1] === drawing.p);
+  if (!at || !note || at.i < note[0]) return;
+  const l = at.i - note[0] + 1;
+  if (l !== note[2]) { note[2] = l; drawRoll(drawing.cv, x); }
 });
 document.addEventListener('pointerup', () => { if (drawing) { drawing = null; changed(); } });
-const refreshGrid = () => { for (const el of document.querySelectorAll('[data-grid].notes')) { const html = roll(target(el)); if (el.html !== html) el.innerHTML = el.html = html; } };
 
 // While listening, what it's doing: the bar, the threads on, what the bar does (silent before a split, the hits in
 // 8ths before a join); every track's step now (in its little sequence, and the big one being edited); a track lights
 // up as it sounds, and dims while its thread is off.
-let now = null;
+let now = null, nowCell = null;
+const nowAt = new Map(); // track → the step it's on now (in its sequence), while listening
+const flash = el => el?.animate([{ color: colour(el), textShadow: `0 0 1px ${colour(el)}` }, {}], { duration: 250, easing: 'ease-out' }); // (no layout forced)
 function playhead(bars, t) {
   const b = bars.findLast(b => b.t <= t), step = b ? Math.min(15, Math.floor(((t - b.t) / b.dur) * 16)) : null, here = b ? bars.indexOf(b) * 16 + step : null;
   if (here === now) return;
   now = here;
-  for (const c of document.querySelectorAll('i.now')) c.classList.remove('now');
-  for (const c of document.querySelectorAll('.bar.here')) c.classList.remove('here');
-  const dbl = doubler(preview.kit), tickRows = document.querySelectorAll('.row[data-sel^="tick-"]');
-  if (b && step === 0 && preview.ticks.some(t => Math.abs(t - b.t) < 1e-3)) for (const r of tickRows) { r.classList.remove('hit'); void r.offsetWidth; r.classList.add('hit'); } // a row starts here
+  const dbl = doubler(preview.kit);
+  if (b && step === 0 && preview.ticks.some(t => Math.abs(t - b.t) < 1e-3)) document.querySelectorAll('.row[data-sel^="tick-"] .nm').forEach(flash); // a row starts here
   document.querySelectorAll('#list .who[data-h]').forEach((w, k) => w.classList.toggle('idle', !!b && (!b.ids.includes(k) || b.drop)));
-  kit.tracks.forEach((x, n) => {
-    const id = 't' + n, row = document.querySelector(`.row[data-sel="${id}"]`), on = !!b && b.ids.includes(x.thread) && !b.drop;
-    row?.classList.toggle('idle', !!b && (!on || muted.has(x.thread) || off.has(id))); // off now, or muted: dimmed
-    if (!on) return;
-    const i = (b.n % x.bars) * 16 + step, v = b.double && x === dbl ? +(step % 2 === 0) : stepsOf(x)[i];
-    for (const c of document.querySelectorAll(`[${at(id)}] i[data-i="${i}"]`)) { c.classList.add('now'); c.parentNode.classList.add('here'); }
-    if (v > 0 && !muted.has(x.thread) && !off.has(id) && row) { row.classList.remove('hit'); void row.offsetWidth; row.classList.add('hit'); } // (restarted: the flash plays again)
+  const rows = document.querySelectorAll('#list .row[data-sel^="t"]:not([data-sel^="tick"])');
+  rows.forEach(row => {
+    const id = row.dataset.sel, x = kit.tracks[id.slice(1)];
+    if (!x) return;
+    const on = !!b && b.ids.includes(x.thread) && !b.drop, i = on ? (b.n % x.bars) * 16 + step : -1;
+    row.classList.toggle('idle', !!b && (!on || muted.has(x.thread) || off.has(id))); // off now, or muted: dimmed
+    nowAt.set(x, i);
+    drawMini(row.querySelector('canvas'), x, i);
+    const v = !on ? 0 : b.double && x === dbl ? +(step % 2 === 0) : stepsOf(x)[i];
+    if (v > 0 && !muted.has(x.thread) && !off.has(id)) flash(row.querySelector('.nm'));
   });
+  // the track being edited: its step marked in the big sequence, or a column on the roll
+  const x = kit.tracks[sel.slice(1)], i = x ? nowAt.get(x) ?? -1 : -1, grid = document.querySelector('[data-grid]');
+  nowCell?.classList.remove('now');
+  nowCell = null;
+  if (grid?.classList.contains('notes')) { const ph = grid.querySelector('.ph'); if (ph) { ph.hidden = i < 0; ph.style.left = xOf(Math.max(0, i)) + 'px'; } }
+  else if (grid && i >= 0) { nowCell = grid.querySelector(`i[data-i="${i}"]`); nowCell?.classList.add('now'); }
   $('now').innerHTML = !b ? '' : `bar ${bars.indexOf(b) + 1}/${bars.length} ${b.ids.map(k => `<span class="pill t${k} ${muted.has(k) ? 'off' : ''}">${NAMES[k]}</span>`).join('')} `
     + (b.drop ? '<b>silent before a split</b>' : b.double ? `<b>${esc(dbl?.name)} 8ths before a join</b>` : preview.mode === 'demo' ? `swing ${Math.round(b.swing * 100)}% in` : '');
 }
-const stopped = () => { now = null; $('now').innerHTML = ''; for (const c of document.querySelectorAll('i.now')) c.classList.remove('now'); for (const c of document.querySelectorAll('.bar.here')) c.classList.remove('here'); for (const r of document.querySelectorAll('.row.idle, .who.idle')) r.classList.remove('idle'); };
+const stopped = () => {
+  now = null; nowAt.clear(); $('now').innerHTML = '';
+  nowCell?.classList.remove('now'); nowCell = null;
+  document.querySelectorAll('.ph').forEach(p => (p.hidden = true));
+  for (const r of document.querySelectorAll('.row.idle, .who.idle')) r.classList.remove('idle');
+  refresh();
+};
 
 // ---- samples: each sound's code rendered by ChucK, kept by the server under its hash ----
 const got = new Map(); // a sample's file → { state: 'checking' | 'rendering' | 'ready' | 'error', buffer?, msg? }
