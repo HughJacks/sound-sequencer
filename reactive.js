@@ -8,7 +8,8 @@
 //            or on that thread's phones (while their row shows something); the host's thread A hits duck the other
 //            threads' layers as deep as each reads fast (sidechain(): the reading is heard per thread, not in the
 //            tempo); the swing builds the longer nothing changes
-//   tick     the start of a row, on beat one, wherever that row shows something (on listeners, on the host)
+//   tick     the start of a row, on beat one, where that row shows something; a row showing something on both the host
+//            and the phones ticks on one of them, taking turns (tickSide), so the two ticks are heard apart
 // grid() and events() are pure: the same cues and seed give the same results on every screen.
 import { kitOf, swingAt, sampleOf, samplesOf, doubler } from './kit.js';
 export const BPM = 124; // a piece's tempo unless it says (piece.bpm)
@@ -78,6 +79,17 @@ export function grid(cues, length, base = BPM, kit = kitOf()) {
 
 // A 16th step's time in a bar (0…15), swung: the off 16ths late, by the track's swing as far as the bar has got into it.
 export const stepAt = (b, s, swing = 0) => b.t + (s + (s % 2 ? swing * b.swing : 0)) * (b.dur / 16); // swing: the track's (kit.js)
+// Which tick each row start fires: 'host' or 'phones' where only one shows something; where both do, they take turns
+// (the host first). A Map of row start → side.
+export function tickSide(cues) {
+  const out = new Map();
+  let turn = 0;
+  for (const t of [...new Set(cues.map(c => c.t))].sort((a, b) => a - b)) {
+    const at = cues.filter(c => c.t === t), big = at.some(c => c.big), small = at.some(c => c.small);
+    if (big || small) out.set(t, big && small ? (turn++ % 2 ? 'phones' : 'host') : big ? 'host' : 'phones');
+  }
+  return out;
+}
 const forkAfter = (bars, b) => bars.find(d => d.drop && d.t > b.t)?.t ?? Infinity;
 export const barAt = (bars, t) => bars.findLast(b => b.t <= t) ?? bars[0];
 
@@ -95,8 +107,9 @@ const playsIn = (x, b) => {
 // thread (phone.js). channel: 'small' (listeners: the tick and the phones' tracks) or 'big' (the host's).
 export function events(cues, channel, length, seed = 0, bars = grid(cues, length), kit = kitOf()) {
   const out = [], mark = c => ({ lane: c.lane, lanes: c.lanes, ids: c.ids, owner: c.owner });
+  const side = tickSide(cues);
   if (channel === 'big') {
-    for (const t of new Set(cues.filter(c => c.big).map(c => c.t))) out.push({ t, src: sampleOf(kit.ticks.host.code), gain: kit.ticks.host.gain }); // the host's ticks: rows it shows something in
+    for (const [t, k] of side) if (k === 'host') out.push({ t, src: sampleOf(kit.ticks.host.code), gain: kit.ticks.host.gain }); // the host's ticks: rows it shows something in
     const first = doubler(kit); // what doubles before a join
     for (const b of bars) {
       if (b.drop) continue;
@@ -111,7 +124,7 @@ export function events(cues, channel, length, seed = 0, bars = grid(cues, length
   }
   for (const c of cues) {
     if (!c.small) continue;
-    out.push({ t: c.t, src: sampleOf(kit.ticks.phones.code), gain: kit.ticks.phones.gain, ...mark(c) }); // the tick: this row shows something here (on a downbeat)
+    if (side.get(c.t) === 'phones') out.push({ t: c.t, src: sampleOf(kit.ticks.phones.code), gain: kit.ticks.phones.gain, ...mark(c) }); // the tick: this row shows something here (on a downbeat)
     const words = wordsOf(c.small), mine = kit.tracks.filter(x => x.on === 'phones' && x.thread === c.ids[c.lane]);
     // while the row reads (from its first word to its last), or shows its picture or video
     const from = words?.length ? c.t + words[0].t : c.t, to = words?.length ? c.t + words.at(-1).t + words.at(-1).dur : c.end;

@@ -283,7 +283,7 @@ document.addEventListener('pointerup', () => { if (drawing) { drawing = null; ch
 // While listening, what it's doing: the bar, the threads on, what the bar does (silent before a split, the hits in
 // 8ths before a join); every track's step now (in its little sequence, and the big one being edited); a track lights
 // up as it sounds, and dims while its thread is off.
-let now = null, nowCell = null;
+let now = null, nowCell = null, lastTick = null;
 const nowAt = new Map(); // track → the step it's on now (in its sequence), while listening
 const flash = el => el?.animate([{ color: colour(el), textShadow: `0 0 1px ${colour(el)}` }, {}], { duration: 250, easing: 'ease-out' }); // (no layout forced)
 function playhead(bars, t) {
@@ -291,7 +291,8 @@ function playhead(bars, t) {
   if (here === now) return;
   now = here;
   const dbl = doubler(preview.kit);
-  if (b && step === 0 && preview.ticks.some(t => Math.abs(t - b.t) < 1e-3)) document.querySelectorAll('.row[data-sel^="tick-"] .nm').forEach(flash); // a row starts here
+  const tk = b && step === 0 ? [...preview.ticks].find(([t]) => Math.abs(t - b.t) < 1e-3)?.[1] : null; // a row starts here: which tick
+  if (tk) { flash(document.querySelector(`.row[data-sel="tick-${tk}"] .nm`)); lastTick = tk; }
   document.querySelectorAll('#list .who[data-h]').forEach((w, k) => w.classList.toggle('idle', !!b && (!b.ids.includes(k) || b.drop)));
   const rows = document.querySelectorAll('#list .row[data-sel^="t"]:not([data-sel^="tick"])');
   rows.forEach(row => {
@@ -311,10 +312,11 @@ function playhead(bars, t) {
   if (grid?.classList.contains('notes')) { const ph = grid.querySelector('.ph'); if (ph) { ph.hidden = i < 0; ph.style.left = xOf(Math.max(0, i)) + 'px'; } }
   else if (grid && i >= 0) { nowCell = grid.querySelector(`i[data-i="${i}"]`); nowCell?.classList.add('now'); }
   $('now').innerHTML = !b ? '' : `bar ${bars.indexOf(b) + 1}/${bars.length} ${b.ids.map(k => `<span class="pill t${k} ${muted.has(k) ? 'off' : ''}">${NAMES[k]}</span>`).join('')} `
+    + (lastTick ? `<span class="tk">tick: ${SIDE[lastTick]}</span> ` : '')
     + (b.drop ? '<b>silent before a split</b>' : b.double ? `<b>${esc(dbl?.name)} 8ths before a join</b>` : preview.mode === 'demo' ? `swing ${Math.round(b.swing * 100)}% in` : '');
 }
 const stopped = () => {
-  now = null; nowAt.clear(); $('now').innerHTML = '';
+  now = null; lastTick = null; nowAt.clear(); $('now').innerHTML = '';
   nowCell?.classList.remove('now'); nowCell = null;
   document.querySelectorAll('.ph').forEach(p => (p.hidden = true));
   for (const r of document.querySelectorAll('.row.idle, .who.idle')) r.classList.remove('idle');
@@ -461,7 +463,7 @@ function restart() {
   const evs = [...events(cues, 'big', length, 0, bars, k), ...events(cues, 'small', length, 0, bars, k).map(phone)].sort((a, b) => a.t - b.t);
   room();
   preview.play?.(null, {}); // what the last one was sounding stops
-  Object.assign(preview, { kit: k, length, bars, ticks: evs.filter(e => e.src === sampleOf(kit.ticks.host.code) || e.src === sampleOf(kit.ticks.phones.code)).map(e => e.t), play: player(evs) });
+  Object.assign(preview, { kit: k, length, bars, ticks: new Map(evs.filter(e => e.src === sampleOf(kit.ticks.host.code) && e.lane == null || e.src === sampleOf(kit.ticks.phones.code) && e.lane != null).map(e => [e.t, e.lane == null ? 'host' : 'phones'])), play: player(evs) });
 }
 let roomed = false;
 function room() { // once: the phones' layer through a high-pass, as small speakers sound
